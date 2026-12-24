@@ -5,7 +5,7 @@
 받아쓰기는 항상 내 PC에서 합니다. 주제 판단은 **로컬 AI**(무료)나, 이미 쓰고 있는 **Claude Code · 코덱스 · 안티그래비티** 중에서 고릅니다. API 키는 필요 없습니다.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["상대방 음성<br/>내 마이크"] --> B["말 단위로 자르기<br/>Silero VAD"]
     B --> C["글자로 바꾸기<br/>faster-whisper"]
     C --> D{"판단 AI<br/>(하나를 고름)"}
