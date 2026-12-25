@@ -15,6 +15,8 @@ import av
 import lxml.html
 import numpy as np
 import yt_dlp
+
+from brain import read_words
 from ddgs import DDGS
 
 log = logging.getLogger("media")
@@ -85,6 +87,20 @@ def verify_names(title, found_titles):
     return fixes
 
 
+def confirm(title, english, pictures, videos):
+    """사진 제목으로 확인하고, 사진 검색이 비었거나 모르는 이름이라고 하면 영상 제목으로 한 번 더 확인한다. 돌려주는 값은 verify_names와 같다.
+
+    빙은 멀쩡한 이름에도 빈 답을 자주 준다. "렘넌트 2" 같은 게임은 유튜브가 훨씬 잘 안다.
+    """
+    first = verify_names(title, pictures)
+    if first is not None and len(pictures) >= 5:
+        return first
+    # 한 영상의 제목에 이름이 다 들어 있거나, 영어 이름이 여러 영상에 나오면 진짜다
+    if any(_fits([title], v) == 1 for v in videos) or (english and sum(_fits([english], v) == 1 for v in videos) >= 2):
+        return {}
+    return verify_names(title, videos) if len(videos) >= 5 else first
+
+
 def rename(value, wrong, right):
     """계획 속의 모든 글(에이전트가 써 준 설명판 포함)에서 잘못 들은 이름을 고친다."""
     if isinstance(value, dict):
@@ -106,8 +122,11 @@ def _fits(names, found):
 
 
 def pick_images(names, found, busy=("ytimg.com",)):
-    """(주소, 제목)들을 주제에 맞는 순서로. 제목에 주제 이름이 다 있는 것이 넉넉하면 나머지는 버린다."""
-    fit = {url: _fits(names, title) for url, title in found}
+    """(주소, 제목)들을 주제에 맞는 순서로. 제목에 주제 이름이 다 있는 것이 넉넉하면 나머지는 버린다.
+
+    반도 안 맞는 것은 언제나 버린다. 빙이 "환율"에 과일 통조림, "크로스핏"에 러시아 음식 사진을 줄 때가 있다.
+    """
+    fit = {url: score for url, title in found if (score := _fits(names, title)) >= 0.5}
     # 영상 표지는 낚시 글자가 크게 박혀 있어 같은 점수면 뒤로 보낸다
     order = sorted(fit, key=lambda url: (-fit[url], any(b in url for b in busy)))
     sure = [url for url in order if fit[url] == 1]
@@ -159,6 +178,14 @@ class Media:
     def __init__(self):
         self.http = aiohttp.ClientSession(headers=UA, timeout=aiohttp.ClientTimeout(total=5))
         self.cache = OrderedDict()  # 이미지 id -> (종류, 바이트)
+        self.learn()
+        self.watching = {}  # 영상 검색어 -> 그 검색
+
+    def learn(self):
+        self.known = {}  # 띄어쓰기를 뺀 이름 -> 같은 것을 부르는 말들. 영상 제목에는 "데바데"처럼 줄임말만 있는 일이 많다
+        for pair in read_words().items():
+            for x in filter(None, pair):
+                self.known.setdefault(x.replace(" ", "").lower(), set()).update(filter(None, pair))
 
     async def close(self):
         await self.http.close()
@@ -192,7 +219,8 @@ class Media:
     @staticmethod
     def _search_images(query):
         found = []
-        for engine in ("bing", "duckduckgo"):  # duckduckgo는 한글 검색이 자주 실패해서 예비로만 쓴다
+        # 빙은 같은 검색에도 가끔 빈 답을 줘서 한 번 더 묻는다. duckduckgo는 한글이 들어가면 항상 실패한다
+        for engine in ("bing", "bing") if re.search("[가-힣]", query) else ("bing", "bing", "duckduckgo"):
             try:
                 found = DDGS(timeout=6).images(query, region="kr-kr", safesearch="on", max_results=20, backend=engine)
             except Exception as e:  # ddgs는 결과가 없을 때도 예외를 던진다
@@ -207,16 +235,49 @@ class Media:
             good.append((item["image"], item.get("title") or ""))
         return good
 
+    async def _search_open(self, query):
+        """오픈버스(openverse.org): 누구나 쓰라고 공개한 무료 사진 검색. 음식, 장소, 운동 같은 일반 주제에 강하다. 하루 200번까지라 모자랄 때만 쓴다."""
+        try:
+            async with self.http.get("https://api.openverse.org/v1/images/", params={"q": query, "page_size": 20},
+                                     headers={"User-Agent": "talk-visuals/1.0"}, timeout=aiohttp.ClientTimeout(total=2.5)) as r:
+                found = (await r.json())["results"] if r.status == 200 else []
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError) as e:
+            log.warning("오픈버스 검색 실패 %r: %s", query, e)
+            return []
+        return [(i["url"], i.get("title") or "") for i in found if (i.get("width") or 400) >= 400 and not i.get("mature")]
+
+    async def _real_words(self, title):
+        """이름 확인에서 막힌 제목의 낱말을 하나씩 영상에서 찾아, 모두 진짜 말인지 본다.
+
+        "자바 런타임 환경"은 진짜인데 낱말이 한 제목에 다 나오지 않아 막히곤 한다. 진짜 말은 검색된 제목 대부분에 나오고 잘못 들은 말은 드물게 나온다.
+        """
+        words = [w for w in title.split() if re.fullmatch("[가-힣]{2,}", w)]
+        if not 2 <= len(words) <= 4:  # 한 단어뿐이면 "푸사"처럼 잘못 들은 말도 어딘가의 이름이라 가릴 수 없다
+            return False
+        for word, found in zip(words, await asyncio.gather(*(asyncio.shield(self.watch(w)) for w in words))):
+            titles = [re.sub(r"\s", "", v["title"]) for v in found]
+            if len(titles) < 5 or sum(stem(word) in t for t in titles) < len(titles) * 0.7:
+                return False
+        return True
+
     async def look_up(self, plan):
-        """이미지를 찾으면서 이름이 진짜인지 확인한다. (고친 plan, 이미지 주소들)을 돌려주고, 가짜 이름이면 None."""
+        """사진과 영상을 찾으면서 이름이 진짜인지 확인한다. (고친 plan, 이미지 주소들)을 돌려주고, 가짜 이름이면 None."""
+        watching = self.watch(plan.get("video_query") or plan["title"])
         ko, en = await asyncio.gather(
             asyncio.to_thread(self._search_images, plan["image_query"]),
             asyncio.to_thread(self._search_images, plan["image_query_en"]) if plan["image_query_en"] else asyncio.sleep(0, []),
         )
-        if not ko and plan["title"] != plan["image_query"]:
-            ko = await asyncio.to_thread(self._search_images, plan["title"])
         if plan["action"] != "search":  # 사람이 직접 입력한 말은 의심하지 않는다
-            fixes = verify_names(plan["title"], [title for _, title in ko])
+            pictures = [title for _, title in ko]
+            # 자주 나오는 말로 적어 둔 이름은 의심하지 않는다. "티원"은 영상 제목에 T1로만 나와서 확인할 길이 없다
+            doubt = " ".join(w for w in plan["title"].split() if w.lower() not in self.known)
+            fixes = verify_names(doubt, pictures)
+            if plan["title"].replace(" ", "").lower() in self.known or not re.search("[가-힣]{2}", doubt) and doubt != plan["title"]:
+                fixes = {}
+            elif fixes is None or len(pictures) < 5:
+                fixes = confirm(doubt, plan["image_query_en"], pictures, [v["title"] for v in await asyncio.shield(watching)])
+            if fixes is None and await self._real_words(doubt):
+                fixes = {}
             if fixes is None:
                 return None
             if fixes:
@@ -225,7 +286,18 @@ class Media:
                 log.info("이름 교정: %s → %s", wrong, right)
                 plan = rename(plan, wrong, right)
         # 한국어 결과를 우선하되 영어 결과를 섞어 한쪽이 빈약해도 채워지게 한다
-        return plan, pick_images([plan["title"], plan["image_query_en"]], [*ko[:8], *en[:5], *ko[8:], *en[5:]])
+        names = [plan["title"], plan["image_query_en"], *self.known.get(plan["title"].replace(" ", "").lower(), ())]
+        found = [*ko[:8], *en[:5], *ko[8:], *en[5:]]
+        enough = lambda: sum(_fits(names, title) == 1 for _, title in found) >= 3
+        if not enough():  # 딱 맞는 사진이 모자라면 공개 사진과 영상의 표지로 채운다
+            free, videos = await asyncio.gather(
+                self._search_open(plan["image_query_en"]) if plan["image_query_en"] and plan.get("prefer") != "video" else asyncio.sleep(0, []),
+                asyncio.shield(self.watch(plan.get("video_query") or plan["title"])),
+            )
+            found += free[:8] + [(f"https://i.ytimg.com/vi/{v['id']}/hq720.jpg", v["title"]) for v in videos]
+        if not enough() and plan["title"] != plan["image_query"]:  # 이름만으로 찾으면 음식 "푸틴"에 대통령이 나오므로 맨 나중에 쓴다
+            found += await asyncio.to_thread(self._search_images, plan["title"])
+        return plan, pick_images(names, found)
 
     async def images(self, urls, on_ready):
         """주제에 잘 맞는 순서(urls)대로 채우되, 느린 사진 하나 때문에 첫 화면이 늦지 않게 한다."""
@@ -330,7 +402,8 @@ class Media:
     # ---------- 유튜브 ----------
     @staticmethod
     def _search_videos(query):
-        options = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True, "socket_timeout": 6}
+        options = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True, "socket_timeout": 6,
+                   "extractor_args": {"youtube": {"lang": ["ko"]}}}  # 안 쓰면 한국 영상의 제목도 영어로 번역돼 와서 이름을 확인할 수 없다
         try:
             with yt_dlp.YoutubeDL(options) as y:
                 entries = y.extract_info(f"ytsearch8:{query}", download=False)["entries"]
@@ -339,12 +412,21 @@ class Media:
             return []
         return [
             # 앞부분은 인사와 로고라 건너뛴다
-            {"id": e["id"], "title": e.get("title") or "", "start": int(min(60, e["duration"] / 6)) if e["duration"] > 60 else 0}
+            {"id": e["id"], "title": e.get("title") or "", "start": int(min(60, e["duration"] / 6)) if e["duration"] > 60 else 0,
+             "long": e["duration"] > 1500}  # 긴 영상은 틀지 않지만 이름 확인과 표지에는 쓴다
             for e in entries
-            if e.get("duration") and 15 <= e["duration"] <= 1500
+            if e.get("duration") and e["duration"] >= 15
         ]
+
+    def watch(self, query):
+        """영상 검색을 시작한다. 이름을 확인할 때와 보여 줄 때 같은 검색을 두 번 하지 않게 최근 것을 기억한다."""
+        old = self.watching.get(query)
+        if not old or old.done() and not old.result():  # 실패한 검색은 다시 한다
+            self.watching = dict([*self.watching.items()][-7:])
+            self.watching[query] = asyncio.ensure_future(asyncio.to_thread(self._search_videos, query))
+        return self.watching[query]
 
     async def videos(self, query, names=()):
         """names(주제 이름들)가 제목에 있는 영상을 앞에 둔다."""
-        found = await asyncio.to_thread(self._search_videos, query) if query else []
-        return sorted(found, key=lambda v: -_fits(names, v["title"]) - _fits([query], v["title"]))[:5]
+        found = await asyncio.shield(self.watch(query)) if query else []
+        return sorted((v for v in found if not v["long"]), key=lambda v: -_fits(names, v["title"]) - _fits([query], v["title"]))[:5]

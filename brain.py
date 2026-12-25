@@ -7,6 +7,9 @@ from pathlib import Path
 
 import aiohttp
 
+MY_WORDS = Path.home() / ".talk-visuals" / "words.txt"  # 쓰는 사람이 설정 창에서 적는 말
+WORDS = [Path(__file__).with_name("words.txt"), MY_WORDS]
+
 SYSTEM = """너는 친구들의 음성 통화를 듣고, 그 얘기를 모르는 사람도 따라오도록 화면에 띄울 자료를 고르는 도우미다.
 대화는 여러 명이 겹쳐 말한 음성 인식 결과라 엉뚱한 단어와 끊긴 문장이 많다. 고유명사는 비슷한 소리로 잘못 적히니, 들린 대로 옮기지 말고 앞뒤 내용에 맞는 실제 이름으로 고쳐라.
 
@@ -188,6 +191,32 @@ def drop_invented(board, sources, least=2):
     return board
 
 
+def read_words(*files):
+    """통화에 자주 나오는 말들 {말: 뜻}. 파일은 한 줄에 "말 = 뜻" 하나씩, #은 설명."""
+    words = {}
+    for path in files or WORDS:
+        try:
+            lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in lines:
+            word, _, meaning = (x.strip() for x in line.partition("="))
+            if word and not word.startswith("#"):
+                words[word] = meaning
+    return dict(list(words.items())[-120:])
+
+
+def often_said(words):
+    """자주 나오는 말을 지시문에 붙일 글로."""
+    if not words:
+        return ""
+    listed = ", ".join(f"{word}({meaning})" if meaning else word for word, meaning in words.items())
+    return (
+        "\n\n통화하는 사람은 주로 20대라 게임, 방송, 유행어를 줄임말로 말한다. 이 사람들이 자주 하는 말: " + listed + "."
+        "\n대화에 뜻이 안 통하는 말이 있고 위의 말과 소리가 비슷하면 그 말을 잘못 적은 것이다. 말 그대로도 뜻이 통하면 고치지 않는다."
+    )
+
+
 class Saver:
     """언제 물어볼지 정한다. 끊긴 말을 모아 뜻이 통하는 덩어리로 묻고, 묻지 않아도 되는 말은 거른다."""
 
@@ -223,7 +252,12 @@ class Brain:
         self.slot = 0
         self.saver = Saver(enough=15, wait=3, least=6)  # 토큰이 공짜라 한 문장쯤 모이면 바로 묻는다
         self.usage = {"calls": 0, "input": 0, "cached": 0, "output": 0}
-        self.prefix = [{"role": "system", "content": SYSTEM}]
+        self.learn()
+
+    def learn(self):
+        """자주 나오는 말을 (다시) 읽어 지시문을 만든다."""
+        self.words = read_words()
+        self.prefix = [{"role": "system", "content": SYSTEM + often_said(self.words)}]
         for question, answer in SHOTS:
             self.prefix += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
 
@@ -297,6 +331,8 @@ class Brain:
             result.setdefault(field, "")
         if not result["title"].strip() or not result["image_query"].strip():
             result["action"] = "keep"
+        # "증강 칼바람 (증발함)"처럼 들은 말을 괄호에 남긴 것. 괄호가 있으면 이름 확인과 사진 검색이 다 어긋난다
+        result["title"] = re.sub(r"(?<=\S)\s*\([^)]*\)$", "", result["title"])
         return result
 
     async def close(self):

@@ -62,6 +62,7 @@
   dialog h2 { font-size:21px; margin-bottom:6px } dialog p { color:var(--dim); font-size:15px; line-height:1.5 }
   .row { margin-top:16px } .row label { display:flex; gap:8px; align-items:center; font-size:16px; margin-bottom:6px } .row select { width:100% }
   .bar { height:6px; background:var(--line); border-radius:3px; margin-top:8px; overflow:hidden } .bar b { display:block; height:100%; width:0; background:var(--accent); transition:width .3s }
+  #words { display:block; width:100%; box-sizing:border-box; margin:8px 0; padding:8px; font:inherit; color:inherit; background:transparent; border:1px solid #555; border-radius:6px }
   #settings h3 { font-size:16px; margin:22px 0 4px } #aiNote, #aiErr { margin-top:6px } #login { margin-top:8px }
   .err { color:#ff8f87 !important }
   #lines { margin:16px 0; height:150px; overflow:auto; background:var(--bg); border-radius:8px; padding:10px 12px; font-size:15px; line-height:1.55 }
@@ -91,6 +92,9 @@
   <p>막대가 말소리에 맞춰 움직이면 정상입니다. 통화 프로그램에서 출력 장치를 따로 지정했다면 여기서도 같은 장치를 고르세요.</p>
   <div class="row"><label><input type="checkbox" data-on="others">상대방 음성 (스피커, 헤드셋)</label><select data-dev="others"></select><div class="bar"><b data-bar="others"></b></div><p class="err" data-err="others"></p></div>
   <div class="row"><label><input type="checkbox" data-on="me">내 마이크</label><select data-dev="me"></select><div class="bar"><b data-bar="me"></b></div><p class="err" data-err="me"></p></div>
+  <h3><label for="words">자주 쓰는 말</label></h3>
+  <p>자꾸 잘못 알아듣는 게임이나 가게 이름, 우리끼리 쓰는 줄임말을 한 줄에 하나씩 적으세요.</p>
+  <textarea id="words" rows="4" placeholder="증바람 = 롤 증강 칼바람 모드"></textarea><button id="saveWords">저장</button>
   <div id="lines" aria-label="알아들은 말"></div>
   <button onclick="settings.close()">닫기</button>
 </dialog>
@@ -101,7 +105,7 @@ const send = m => ws.readyState === 1 && ws.send(JSON.stringify(m));
 
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws${location.search}`);
-  ws.onmessage = e => { const m = JSON.parse(e.data); ({ card: onCard, status: onStatus, devices: onDevices, line: onLine, wiki: onWiki, ais: onAis })[m.type](m); };
+  ws.onmessage = e => { const m = JSON.parse(e.data); ({ card: onCard, status: onStatus, devices: onDevices, line: onLine, wiki: onWiki, ais: onAis, words: onWords })[m.type](m); };
   ws.onclose = () => { $('#dot').className = 'bad'; setTimeout(connect, 1500); };
 }
 
@@ -279,6 +283,8 @@ async function onWiki({ title }) {
 $('#pause').onclick = () => send({ type: 'pause', value: !paused });
 $('#ai').onchange = e => { if (e.target.value) send({ type: 'ai', name: e.target.value }); e.target.blur(); };
 $('#login').onclick = () => send({ type: 'login' });
+const onWords = m => { if (document.activeElement !== $('#words')) $('#words').value = m.text; };
+$('#saveWords').onclick = () => { send({ type: 'words', text: $('#words').value }); $('#saveWords').textContent = '저장했습니다'; setTimeout(() => $('#saveWords').textContent = '저장', 2000); };
 $('#open').onclick = () => $('#settings').showModal();
 $('#namu').onclick = () => card && window.open('https://namu.wiki/w/' + encodeURIComponent(card.wiki || card.title), '_blank', 'noopener');
 $('#swap').onclick = () => { chosen = nextMode(); layout(); };

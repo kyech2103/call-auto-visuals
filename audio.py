@@ -77,6 +77,19 @@ class Segmenter:
         return audio if long_enough else None
 
 
+class Louder:
+    """윈도우 볼륨을 낮추면 상대방 음성도 작게 들어온다. 최근에 가장 컸던 소리를 기준으로 키워 준다."""
+
+    def __init__(self):
+        self.peak = 0.0
+
+    def __call__(self, block):
+        now = float(np.abs(block).max())
+        if now > 1e-4:  # 아무 소리도 없는 동안에는 기준을 바꾸지 않는다
+            self.peak = max(now, self.peak * 0.998)  # 약 45초에 반으로
+        return block * min(60.0, max(1.0, 0.4 / self.peak)) if self.peak else block
+
+
 def list_devices():
     return {
         "others": [{"id": s.id, "name": s.name} for s in sc.all_speakers()],
@@ -118,13 +131,14 @@ class Capture(threading.Thread):
         device = self._device()
         self.device_name = device.name
         segmenter = Segmenter()
+        louder = Louder() if self.source == "others" else lambda block: block  # 마이크는 그대로. 키우면 방 안의 다른 소리까지 들린다
         checked = time.monotonic()
         with device.recorder(samplerate=RATE, channels=1, blocksize=BLOCK) as rec:
             self.error = None
             while self.enabled:
                 block = rec.record(numframes=BLOCK)[:, 0].astype(np.float32)
                 self.level = float(np.sqrt(np.mean(block**2)))
-                audio = segmenter.feed(block)
+                audio = segmenter.feed(louder(block))
                 if audio is not None:
                     self.on_speech(self.source, audio)
                 if time.monotonic() - checked > 3:

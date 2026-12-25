@@ -21,7 +21,7 @@ from aiohttp import WSMsgType, web
 
 from agent import AGENTS, AgentBrain, AgentError
 from audio import Capture, list_devices
-from brain import BOARD_HOW, Brain
+from brain import BOARD_HOW, MY_WORDS, Brain
 from media import Media
 from stt import Transcriber
 
@@ -59,6 +59,15 @@ AGENT_REST = 30  # 에이전트가 실패하면 이만큼 쉬었다가 다시 �
 SOLID = re.compile(r"[가-힣A-Za-z0-9]")  # 공백, 기호, ㅋㅋ을 뺀 글자
 WHO = {"me": "나", "others": "상대"}
 log = logging.getLogger("app")
+RECORD = DATA / "화면기록.txt"  # 지난 통화가 어땠는지 볼 수 있게 화면 제목과 결과만 적는다. 대화 글과 음성은 적지 않고, 켤 때마다 새로 쓴다
+
+
+def record(result, title, seconds=None):
+    try:
+        with RECORD.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {result} {title}" + (f" ({seconds:.1f}초)\n" if seconds else "\n"))
+    except OSError:
+        pass
 
 
 def same_topic(old, new):
@@ -71,12 +80,15 @@ def same_topic(old, new):
 
 
 # "게임 내 절벽 위치", "디스코드 서버"처럼 검색해도 얻을 것이 없는 제목. "오징어 게임" 같은 진짜 이름은 걸리지 않아야 한다
-VAGUE = re.compile(r"(?i)^(none|null|없음)?$|^(게임|방송|통화|친구)( 내| 속| 안| 중)?\s|^(게임|방송|통화|친구|서버|유튜버|연예인|이사)$|\s(서버|위치|회의|목표|설정|닮은꼴( 연예인)?)$")
+VAGUE = re.compile(r"^(게임|방송|통화|친구)( 내| 속| 안| 중)?\s|^(게임|방송|통화|친구|서버|유튜버|연예인|이사)$|\s(서버|위치|회의|목표|설정|닮은꼴( 연예인)?|읽기|계산|고민|콘텐츠|메뉴|경험|결과|수리)$|[가-힣]{2}님$")
 
 
 def is_vague(result):
     """이름이 아니라 상황을 뭉뚱그린 제목인지. 위키백과에 그 이름의 문서가 있다고 보면 믿는다 ("게임 오브 스론즈")."""
-    return bool(VAGUE.search(result["title"])) and result.get("wiki") != result["title"]
+    title = result["title"].strip()
+    if title.lower() in ("", "none", "null", "없음"):  # AI가 제목 대신 "없음"이라고 쓴 것
+        return True
+    return bool(VAGUE.search(title)) and result.get("wiki") != title
 
 
 def is_central(result, talk, held, now):
@@ -320,6 +332,7 @@ class App:
                 visible = True
                 self.history = [c for c in self.history if c["title"] != card["title"]][-11:] + [card]
                 log.info("화면 전환 %.1f초: %s", time.monotonic() - started, card["title"])
+                record("띄움", card["title"], time.monotonic() - started)
             await self.send(self.view())
 
         async def images():
@@ -339,6 +352,7 @@ class App:
             found = await self.media.look_up(plan)
             if not found:
                 log.info("실제로 있는 이름인지 확인되지 않아 넘어감: %s", plan["title"])
+                record("없는 이름", plan["title"])
                 return
             plan, urls = found
             if previous and plan["title"] == previous["title"]:
@@ -352,6 +366,7 @@ class App:
                 self.card = previous  # 아무것도 못 찾았으면 이전 화면을 유지한다
         if not visible:
             log.warning("자료를 찾지 못함: %s", plan["title"])
+            record("자료 없음", plan["title"])
 
     async def make_board(self, card, plan, publish):
         started = time.monotonic()
@@ -472,6 +487,11 @@ class App:
             if m["name"] != self.ai or self.ai_error:
                 self.save_settings(ai=m["name"])
                 asyncio.ensure_future(self.use_ai(m["name"]))
+        elif kind == "words":
+            MY_WORDS.write_text(str(m["text"])[:4000], "utf-8")
+            if isinstance(self.brain, Brain):  # 에이전트는 다음에 켤 때부터 쓴다
+                self.brain.learn()
+            self.media.learn()
         elif kind == "login" and self.brain and self.brain.frugal:
             self.brain.open_login()
         elif kind == "history":
@@ -498,6 +518,7 @@ class App:
         self.sockets.add(ws)
         await ws.send_json({"type": "devices", **await asyncio.to_thread(list_devices)})
         await ws.send_json({"type": "ais", "choices": self.ai_choices()})
+        await ws.send_json({"type": "words", "text": MY_WORDS.read_text("utf-8-sig") if MY_WORDS.exists() else ""})
         await ws.send_json(self.view())
         try:
             async for msg in ws:
@@ -561,6 +582,7 @@ async def main(args):
         open_window()
         return
     try:
+        RECORD.write_text("", "utf-8")
         tasks = await app.start(listen=not args.no_audio)
         if not args.no_window:
             open_window()

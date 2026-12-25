@@ -75,7 +75,7 @@ async def main():
     for name, (start, end) in spans.items():
         at = [t for t, _, _ in record(folder / f"{name}.txt")]; a, z = sum(t < start for t in at), sum(t <= end for t in at); mid = (a + z) // 2
         jobs += [(name, a, mid), (name, mid, z)]
-    server = None if mode in AGENTS else subprocess.Popen([m.SERVER_EXE, "-m", m.MODEL, "--port", "8791", "-ngl", "99", "-c", "27648", "--parallel", "6", "--reasoning", "off", "--no-ui", "--cache-ram", "0"],
+    server = None if mode in AGENTS else subprocess.Popen([m.SERVER_EXE, "-m", m.MODEL, "--port", "8791", "-ngl", "99", "-c", "36864", "--parallel", "6", "--reasoning", "off", "--no-ui", "--cache-ram", "0"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         async with aiohttp.ClientSession() as http:
