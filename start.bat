@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title 대화 화면 (이 창을 닫으면 종료됩니다)
+title 실행 창 - 닫으면 디코 자료화면이 종료됩니다
 cd /d "%~dp0"
 set "UV_PROJECT_ENVIRONMENT=%USERPROFILE%\.talk-visuals\venv"
 set PYTHONIOENCODING=utf-8

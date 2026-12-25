@@ -1,4 +1,4 @@
-"""대화 화면: 디스코드 대화를 듣고 지금 주제의 이미지와 영상을 브라우저 창에 띄운다.
+"""디코 자료화면: 디스코드 대화를 듣고 지금 주제의 이미지와 영상을 브라우저 창에 띄운다.
 
 소리(audio) → 글자(stt) → 주제 판단(brain) → 자료 검색(media) → 화면(web/index.html)
 """
@@ -503,7 +503,7 @@ async def main(args):
         tasks = await app.start(listen=not args.no_audio)
         if not args.no_window:
             open_window()
-        print(f"준비 끝. 디스코드에서 '대화 화면' 창을 공유하세요. (주소: http://127.0.0.1:{PORT})", flush=True)
+        print(f"준비 끝. 디스코드에서 '디코 자료화면' 창을 공유하세요. (주소: http://127.0.0.1:{PORT})", flush=True)
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()

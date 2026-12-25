@@ -411,7 +411,7 @@ wheels = [
 ]
 
 [[package]]
-name = "talk-visuals"
+name = "discord-auto-visuals"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
