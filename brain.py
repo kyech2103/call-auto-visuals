@@ -16,7 +16,7 @@ SYSTEM = """너는 친구들의 음성 통화를 듣고, 그 얘기를 모르는
 - "specific": 이름이 있는 것(작품, 게임, 인물, 제품, 앱, 브랜드, 장소, 음식 이름, 생물 종, 사건)이나, 모르는 사람이 있을 만한 낯선 물건과 개념.
 - "common": 누구나 아는 흔한 것(날씨, 물, 집, 옷, 운동, 저녁밥)이나 감정, 행동.
 - "unclear": 말이 안 되거나 무엇을 가리키는지 확실하지 않다. 실제로 있는 것인지 자신이 없으면 이것을 고른다.
-- "none": 맞장구, 웃음, 노래, 인사, 안부, 마이크 얘기, 일정 잡기, 서로 놀리는 말.
+- "none": 맞장구, 웃음, 노래, 인사, 안부, 마이크 얘기, 일정 잡기, 서로 놀리는 말. 통화하는 사람들끼리의 일과 그들의 이름, 별명("민수", "토리 형", "콩이님")도 none이다. 널리 알려진 유명인만 specific이다.
 3. focus: 그 대상이 대화에서 차지하는 자리.
 - "main": 그것에 대해 설명하거나, 묻거나, 의견을 나눈다. 새 얘깃거리로 꺼낸 것도 main.
 - "passing": 농담, 비유, 비교 예시, 목록 중 하나, 다른 얘기를 하다가 한 번 나온 이름. 단어가 나왔다는 이유만으로 main이 되지는 않는다.
@@ -25,8 +25,8 @@ SYSTEM = """너는 친구들의 음성 통화를 듣고, 그 얘기를 모르는
 - "refine": 큰 주제는 같지만, 눈으로 보면 이해가 쉬운 다른 구체적 대상(부품, 인물, 장소, 작품, 장면)으로 초점이 옮겨졌다.
 - "keep": 같은 얘기를 계속하거나, 비유나 지나가는 언급이거나, kind가 unclear나 none이거나, focus가 passing이다. 확신이 없으면 keep.
 
-switch나 refine이면 나머지도 채운다. keep이면 빈 문자열로 둔다.
-- title: 화면 제목. 사람들이 부르는 정확한 이름. 20자 이내. 추상어(생각, 이야기, 문제) 금지.
+keep이면 여기서 끝낸다. switch나 refine이면 나머지도 채운다.
+- title: 화면 제목. 검색하면 나오는 대상의 정확한 이름 하나. 20자 이내. "여행 계획", "학교 생활", "게임 설정 방법", "누구의 첫인상"처럼 상황을 요약한 말은 이름이 아니다. 그런 말밖에 없으면 keep이다.
 - image_query: 한국어 이미지 검색어. 그 자체로 뜻이 통하게 핵심 대상 이름을 꼭 넣고, 동명이인이나 다른 뜻과 헷갈리면 분야를 덧붙인다(예: "애플 비전 프로 착용", "사과 품종 부사"). 2~5단어.
 - image_query_en: 같은 뜻의 영어 검색어.
 - video_query: 이 대상을 처음 보는 사람에게 보여줄 유튜브 검색어. 한국어.
@@ -41,26 +41,28 @@ switch나 refine이면 나머지도 채운다. keep이면 빈 문자열로 둔�
 
 # 영어 이름을 먼저 떠올리게 하면 잘못 들린 한국어 이름을 제목에 그대로 베끼는 일이 준다
 FIELDS = ["image_query_en", "title", "image_query", "video_query", "wiki"]
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "about": {"type": "string", "maxLength": 40},
-        "kind": {"type": "string", "enum": ["specific", "common", "unclear", "none"]},
-        "focus": {"type": "string", "enum": ["main", "passing"]},
-        "action": {"type": "string", "enum": ["switch", "refine", "keep"]},
-        **{f: {"type": "string", "maxLength": 60} for f in FIELDS},
-        "prefer": {"type": "string", "enum": ["image", "video", "explain", "steps", "compare", "map"]},
-    },
-    "required": ["about", "kind", "focus", "action", *FIELDS, "prefer"],
-}
+
+
+def _shape(kinds, focuses, actions, **more):
+    one = lambda options: {"type": "string", "enum": options}
+    fields = {"about": {"type": "string", "maxLength": 40}, "kind": one(kinds), "focus": one(focuses), "action": one(actions), **more}
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+# 열에 여덟아홉은 keep이다. 그때는 검색어 칸 없이 끝내서 답하는 시간을 줄인다.
+# 화면을 바꾸는 답은 대상이 확실하고 대화의 중심일 때만 쓸 수 있다.
+SCHEMA = {"anyOf": [
+    _shape(["specific", "common", "unclear", "none"], ["main", "passing"], ["keep"]),
+    _shape(["specific", "common"], ["main"], ["switch", "refine"], **{f: {"type": "string", "maxLength": 60} for f in FIELDS},
+           prefer={"type": "string", "enum": ["image", "video", "explain", "steps", "compare", "map"]}),
+]}
 
 
 def _answer(about, kind, action, title="", ko="", en="", video="", wiki="", prefer="image", focus="main"):
-    return json.dumps(
-        {"about": about, "kind": kind, "focus": focus, "action": action, "image_query_en": en, "title": title, "image_query": ko,
-         "video_query": video, "wiki": wiki, "prefer": prefer},
-        ensure_ascii=False,
-    )
+    answer = {"about": about, "kind": kind, "focus": focus, "action": action}
+    if action != "keep":
+        answer |= {"image_query_en": en, "title": title, "image_query": ko, "video_query": video, "wiki": wiki, "prefer": prefer}
+    return json.dumps(answer, ensure_ascii=False)
 
 
 def _ask(current, older, new):
@@ -111,6 +113,7 @@ SHOTS = [
         _answer("보이스피싱이 진행되는 과정", "specific", "switch", "보이스피싱", "보이스피싱 수법", "voice phishing scam", "보이스피싱 수법 설명", "보이스피싱", "steps"),
     ),
     (_ask("진격의 거인", [("상대", "에렌 불쌍하더라")], [("나", "와 진짜 대박이다")]), _answer("감탄", "none", "keep")),
+    (_ask("보이스피싱", [("나", "다들 속아?")], [("상대", "야 토리가 어제 콩이님 방에 들어갔다가 또 삐졌잖아, 걔 첫인상은 안 그랬는데")]), _answer("친구 토리가 삐진 일", "none", "keep")),
 ]
 
 
@@ -155,14 +158,41 @@ def drop_invented(board, sources):
     return board
 
 
+class Saver:
+    """언제 물어볼지 정한다. 끊긴 말을 모아 뜻이 통하는 덩어리로 묻고, 묻지 않아도 되는 말은 거른다."""
+
+    def __init__(self, enough, wait, least, gap=0, skip=False):
+        self.enough = enough  # 이만큼(글자 수) 쌓이면 묻는다
+        self.wait, self.least = wait, least  # 조금만 쌓였어도 wait초가 지나고 least자가 넘으면 묻는다
+        self.gap = gap  # 연달아 묻지 않는다 (초)
+        self.skip = skip  # 지금 화면의 주제를 계속 얘기하는 동안은 묻지 않는다
+        self.last = -99.0
+        self.skipped = 0
+
+    def verdict(self, letters, waited, asking, on_topic, now):
+        """ask(묻기), wait(더 모으기), skip(묻지 않고 넘기기)"""
+        if now - self.last < self.gap:
+            return "wait"
+        if not (asking or letters >= self.enough or waited >= self.wait and letters >= self.least):
+            return "wait"
+        if self.skip and on_topic and not asking and self.skipped < 2:  # "피자" 화면에서 "피자라면"으로 넘어간 것을 놓치지 않게 가끔은 묻는다
+            self.skipped += 1
+            return "skip"
+        self.last, self.skipped = now, 0
+        return "ask"
+
+
 class Brain:
-    frugal = False  # 토큰이 공짜라 말이 나올 때마다 묻는다
+    frugal = False
 
     def __init__(self, server_exe, model_path, port=8791):
         self.exe, self.model, self.port = server_exe, model_path, port
         self.base = f"http://127.0.0.1:{port}"
         self.process = None
         self.http = None
+        self.slot = 0
+        self.saver = Saver(enough=30, wait=6, least=10)  # 토큰이 공짜라 한 문장쯤 모이면 바로 묻는다
+        self.usage = {"calls": 0, "input": 0, "cached": 0, "output": 0}
         self.prefix = [{"role": "system", "content": SYSTEM}]
         for question, answer in SHOTS:
             self.prefix += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
@@ -211,6 +241,11 @@ class Brain:
         ) as r:
             r.raise_for_status()
             data = await r.json()
+        used = data["usage"]
+        self.usage["calls"] += 1
+        self.usage["input"] += used["prompt_tokens"]
+        self.usage["cached"] += data.get("timings", {}).get("cache_n", 0)
+        self.usage["output"] += used["completion_tokens"]
         return json.loads(data["choices"][0]["message"]["content"])
 
     async def board(self, title, about, layout, sources):
@@ -221,8 +256,10 @@ class Brain:
 
     async def decide(self, current, older, new):
         messages = [*self.prefix, {"role": "user", "content": _ask(current, older, new)}]
-        result = await self._chat(messages, SCHEMA, 0, 300)
-        if result["kind"] in ("unclear", "none") or result["focus"] == "passing" or not result["title"].strip() or not result["image_query"].strip():
+        result = await self._chat(messages, SCHEMA, self.slot, 300)
+        for field in (*FIELDS, "prefer"):
+            result.setdefault(field, "")
+        if not result["title"].strip() or not result["image_query"].strip():
             result["action"] = "keep"
         return result
 

@@ -24,7 +24,7 @@ async def main():
     a = m.App(); now = [0.0]; a.clock = lambda: now[0]; a.shown_at = -99.0
     stamp = lambda: f"{int(start + now[0] // 60):02d}:{int(now[0] % 60):02d}"
     shows, decided, lengths, spent = [], [], [], [0.0, 0.0]
-    m.DATA.mkdir(exist_ok=True); await a.brain.start(m.DATA / "llama.log"); stt = Transcriber()
+    m.DATA.mkdir(exist_ok=True); a.brain = m.Brain(m.SERVER_EXE, m.MODEL); await a.brain.start(m.DATA / "llama.log"); stt = Transcriber()
     real = a.brain.decide
     async def decide(*x):
         t = time.monotonic(); r = await real(*x); spent[1] += time.monotonic() - t; decided.append(r["action"]); return r
@@ -46,11 +46,11 @@ async def main():
         now[0] = i / RATE; piece = seg.feed(audio[i:i + BLOCK])
         if piece is None: continue
         lengths.append(len(piece) / RATE)
-        t = time.monotonic(); text = stt(piece); spent[0] += time.monotonic() - t
+        t = time.monotonic(); text, again = stt.listen("others", piece, now[0] + BLOCK / RATE); spent[0] += time.monotonic() - t
         if not text: continue
         n += 1
         if lines: print(f"{stamp()} {text}", flush=True)
-        before = len(decided); a.add_line("others", text)
+        before = len(decided); a.add_line("others", text, again=again)
         for _ in range(3): await asyncio.sleep(0)
         while a.wake.is_set() or getattr(a, "thinking", False):
             if thinker.done(): thinker.result()

@@ -12,7 +12,9 @@ import re
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import deque
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -46,8 +48,9 @@ BROWSERS = [
 CONTEXT_SECONDS = 120  # 판단할 때 돌아보는 대화 길이
 CONTEXT_LINES = 14
 REFINE_GAP = 12  # 같은 주제 안의 세부 전환은 이 간격보다 자주 하지 않는다
+SIBLING_GAP = 30
 BOARD_GAP = 30  # 읽는 중에 설명판이 자꾸 바뀌지 않게 한다
-COMMON_GAP = 45  # 날씨나 공기청정기처럼 다들 아는 것은 화면이 한참 그대로일 때만 띄운다
+COMMON_GAP = 45  # 물이나 라면처럼 다들 아는 것의 사진은 화면이 한참 그대로일 때만 띄운다. 환율처럼 설명이 필요한 것은 예외
 
 HOLD = 20  # 한마디로 나온 화제가 이만큼 안에 다시 이어지지 않으면 스쳐 간 말로 본다
 LONG_TALK = 30  # 이보다 길게 얘기했으면 한 번 만에 중심 화제로 인정한다 (글자 수)
@@ -58,10 +61,13 @@ WHO = {"me": "나", "others": "상대"}
 log = logging.getLogger("app")
 
 
-def same_topic(a, b):
-    """"카파도키아 열기구" → "카파도키아 열기구 가격"처럼 말만 덧붙은 것은 같은 주제로 본다."""
-    a, b = ("".join(SOLID.findall(t)).lower() for t in (a, b))
-    return a in b or b in a
+def same_topic(old, new):
+    """"카파도키아 열기구" → "카파도키아 열기구 가격"처럼 말만 덧붙은 것은 같은 주제로 본다.
+    한 단어짜리 이름은 다르다. "피자" → "피자라면", "파인애플 피자"는 새로 보여 줄 것이 있다."""
+    a, b = ("".join(SOLID.findall(t)).lower() for t in (old, new))
+    if b in a or new.lower().startswith(old.lower() + " ") or a in b and " " in old:
+        return True
+    return SequenceMatcher(None, *(unicodedata.normalize("NFD", t) for t in (a, b))).ratio() >= 0.85  # 밴쿠버, 벤쿠버
 
 
 def is_central(result, talk, held, now):
@@ -79,7 +85,11 @@ def worth_changing(current, result, shown_for):
     """이미 떠 있는 것과 사실상 같은 화면으로 또 바꾸지 않는다."""
     if same_topic(current, result["title"]):
         return False
-    if result["kind"] == "common" and shown_for < COMMON_GAP:
+    if result["kind"] == "common" and result["prefer"] in ("image", "video") and shown_for < COMMON_GAP:
+        return False
+    # "RTX 3080 Ti" → "RTX 3090"처럼 이름이 반 넘게 겹치면 비슷한 화면이라, 볼 시간을 준 다음에 바꾼다
+    words = set(result["title"].lower().split())
+    if len(words) > 1 and len(words & set(current.lower().split())) * 2 >= len(words) and shown_for < SIBLING_GAP:
         return False
     return result["action"] == "switch" or shown_for >= REFINE_GAP
 
@@ -98,8 +108,9 @@ class App:
         self.loop = None
         self.clock = time.monotonic  # 녹음 파일로 시험할 때는 녹음 속 시각으로 바꾼다
         self.sockets = set()
-        self.lines = deque(maxlen=60)  # (시각, 화자, 글). 메모리에만 두고 저장하지 않는다
+        self.lines = deque(maxlen=60)  # (시각, 화자, 글, 이미 판단에 쓴 글자 수). 메모리에만 두고 저장하지 않는다
         self.unseen = 0  # 아직 판단에 쓰지 않은 줄 수
+        self.fresh = []  # 그중 정말 새로 나온 말
         self.wake = asyncio.Event()
         self.card = None
         self.history = []
@@ -135,21 +146,39 @@ class App:
         while True:
             source, audio, ended = self.speech.get()
             try:
-                text = self.stt(audio)
+                text, again = self.stt.listen(source, audio, ended)
             except Exception:
                 log.exception("음성 인식 실패")
                 continue
             if text:
-                self.loop.call_soon_threadsafe(self.add_line, source, text, ended)
+                self.loop.call_soon_threadsafe(self.add_line, source, text, ended, again)
 
-    def add_line(self, source, text, ended=None):
-        log.info("%s: %s  (%.1f초 만에 인식)", WHO[source], text, time.monotonic() - (ended or time.monotonic()))
-        self.lines.append((self.clock(), WHO[source], text))
-        if not self.unseen:
+    def hear(self, who, text, again=False):
+        """들은 말을 적는다. again이면 같은 사람의 앞줄을 합쳐서 다시 들은 것이라 그 줄을 대신한다. 새로 늘어난 말을 돌려준다."""
+        new, seen = text, 0
+        if again:
+            old = next((i for i in range(len(self.lines) - 1, -1, -1) if self.lines[i][1] == who), None)
+            if old is not None:
+                before = len(self.lines[old][2])
+                new = text[before:].strip()
+                if old >= len(self.lines) - self.unseen:
+                    self.unseen, seen = self.unseen - 1, self.lines[old][3]
+                else:
+                    seen = before
+                del self.lines[old]
+        self.lines.append((self.clock(), who, text, seen))
+        if not self.fresh:
             self.first_unseen = self.clock()
+        self.fresh.append(new)
         self.unseen += 1
         self.wake.set()
-        asyncio.ensure_future(self.send({"type": "line", "who": WHO[source], "text": text}))
+        return new
+
+    def add_line(self, source, text, ended=None, again=False):
+        log.info("%s: %s  (%.1f초 만에 인식)", WHO[source], text, time.monotonic() - (ended or time.monotonic()))
+        new = self.hear(WHO[source], text, again)
+        if new:
+            asyncio.ensure_future(self.send({"type": "line", "who": WHO[source], "text": new}))
 
     # ---------- 주제 판단 ----------
     async def think_loop(self):
@@ -161,27 +190,33 @@ class App:
             self.wake.clear()
             recent = list(self.lines)[-self.unseen:] if self.unseen else []
             # "응", "와 미쳤다 ㅋㅋ" 같은 짧은 말만 있으면 모아 뒀다가 다음 말과 함께 본다
-            if self.paused or sum(len(SOLID.findall(t)) for _, _, t in recent) < 6:
+            talk = " ".join(self.fresh)
+            if self.paused or len(SOLID.findall(talk)) < 6:
                 continue
             brain = self.brain
             if not brain:
                 continue
-            if brain.frugal:
-                verdict = self.worth_asking(brain, recent)
-                if verdict == "wait":
-                    continue
-                if verdict == "skip":
-                    self.unseen = 0
-                    continue
+            verdict = self.worth_asking(brain, talk)
+            if verdict == "wait":
+                continue
             self.unseen = 0
+            self.fresh.clear()
+            if verdict == "skip":
+                continue
             cutoff = self.clock() - CONTEXT_SECONDS
             older = [l for l in list(self.lines)[: len(self.lines) - len(recent)] if l[0] > cutoff]
-            older = older[-max(0, CONTEXT_LINES - len(recent)):]
+            older = [l[1:3] for l in older[-max(0, CONTEXT_LINES - len(recent)):]]
+            latest = [l[1:3] for l in recent[-CONTEXT_LINES:]]
+            if brain.frugal:
+                # 말을 많이 모아 묻는 에이전트에게는 앞줄과 합쳐진 줄에서 이미 물어본 부분을 떼어 무엇이 새 말인지 알린다.
+                # 바로바로 묻는 로컬 AI는 문장을 통째로 볼 때 더 잘 맞힌다 (tests/bench.py)
+                older += [(who, text[:seen]) for _, who, text, seen in recent if seen]
+                latest = [(who, text[seen:].strip()) for _, who, text, seen in recent[-CONTEXT_LINES:] if text[seen:].strip()]
             started = time.monotonic()
             self.thinking = True
             try:
                 result = await brain.decide(
-                    self.card and self.card["title"], [l[1:] for l in older], [l[1:] for l in recent[-CONTEXT_LINES:]]
+                    self.card and self.card["title"], older, latest
                 )
                 self.ai_error = ""
             except AgentError as e:
@@ -198,12 +233,20 @@ class App:
             finally:
                 self.thinking = False
             log.info("판단 %.1f초: %s %s (%s)", time.monotonic() - started, result["action"], result["title"], result["prefer"])
+            if result["action"] == "keep" and self.held and self.clock() - self.held[1] <= HOLD:
+                # 화면은 그대로 두라지만, 방금 미뤄 둔 화제를 계속 얘기하는 중이면 그 화제가 중심이다
+                if any(len(w) >= 2 and w in result["about"] for w in self.held[0]["title"].split()):
+                    result = self.held[0]
+                    self.held = None
+                    if not self.card or worth_changing(self.card["title"], result, self.clock() - self.shown_at):
+                        self.show(result)
+                    continue
             if result["action"] == "keep" or self.paused:
                 continue
             try:
                 if self.card and not worth_changing(self.card["title"], result, self.clock() - self.shown_at):
                     self.rewrite_board(result)
-                elif brain.frugal or is_central(result, " ".join(l[2] for l in recent), self.held, self.clock()):
+                elif brain.frugal or is_central(result, talk, self.held, self.clock()):
                     self.held = None
                     self.show(result)
                 else:
@@ -211,9 +254,8 @@ class App:
             except Exception:
                 log.exception("화면을 바꾸지 못함")  # 한 번 실패해도 듣기는 계속한다
 
-    def worth_asking(self, brain, recent):
-        """토큰이 드는 AI에게 지금 물어볼지."""
-        talk = " ".join(l[2] for l in recent)
+    def worth_asking(self, brain, talk):
+        """AI에게 지금 물어볼지."""
         squeezed = "".join(SOLID.findall(talk)).lower()
         title = self.card["title"].lower().split() if self.card else []
         on_topic = any(len(w) >= 2 and w != "vs" and w in squeezed for w in title)
@@ -242,6 +284,7 @@ class App:
                 return
             self.brain = brain
             self.unseen = 0
+            self.fresh.clear()
             log.info("판단 AI: %s", name)
 
     # ---------- 화면 ----------
@@ -277,7 +320,7 @@ class App:
             await self.media.images(urls, ready)
 
         async def videos():
-            card["videos"] = await self.media.videos(plan["video_query"])
+            card["videos"] = await self.media.videos(plan["video_query"], [plan["title"], plan["image_query_en"]])
             await publish()
 
         async def board():
@@ -401,6 +444,7 @@ class App:
         if kind == "pause":
             self.paused = bool(m["value"])
             self.unseen = 0
+            self.fresh.clear()
         elif kind == "wiki":
             if self.wiki_answer and not self.wiki_answer.done():
                 self.wiki_answer.set_result(str(m["text"]))

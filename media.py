@@ -4,6 +4,7 @@ import hashlib
 import io
 import logging
 import re
+import time
 import unicodedata
 from collections import Counter, OrderedDict
 from difflib import SequenceMatcher
@@ -19,6 +20,7 @@ log = logging.getLogger("media")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140 Safari/537.36"}
 MAX_BYTES = 8_000_000
 WANT = 8  # 주제당 이미지 수
+PATIENCE = 0.5  # 사진 3장이 모인 뒤에도 더 잘 맞는 사진을 이만큼(초) 기다린다
 
 
 def _image_type(head):
@@ -52,19 +54,24 @@ def _similar(a, b):
     return SequenceMatcher(None, unicodedata.normalize("NFD", a), unicodedata.normalize("NFD", b)).ratio()
 
 
+def stem(word):
+    """조사를 뗀다. 두 글자 말은 '사과'처럼 그 자체로 이름일 수 있어 그대로 둔다."""
+    return re.sub(r"(과|와|의|은|는|이|가)$", "", word) if len(word) > 2 else word
+
+
 def verify_names(title, found_titles):
     """음성 인식이 잘못 들은 이름을 검색 결과로 확인한다.
 
     실제로 있는 이름은 검색 결과 제목 대부분에 나오고, 잘못 들은 이름은 하나도 나오지 않는다.
     검색엔진이 비슷한 진짜 이름으로 바꿔 찾아 줬으면 그 이름으로 고친다.
-    돌려주는 값: {틀린 말: 고친 말}. 제목의 첫 단어(핵심 이름)를 확인할 수 없으면 None.
+    돌려주는 값: {틀린 말: 고친 말}. 확인할 수 없는 말이 있으면 None.
     """
     fixes = {}
     if len(found_titles) < 5:
         return fixes
     squeezed = [re.sub(r"\s", "", t).lower() for t in found_titles]
     for i, word in enumerate(title.split()):
-        if not re.fullmatch(r"[가-힣]{2,}", word) or any(word in t for t in squeezed):
+        if not re.fullmatch(r"[가-힣]{2,}", word) or any(word in t or stem(word) in t for t in squeezed):
             continue
         seen = Counter()
         for t in found_titles:
@@ -72,9 +79,38 @@ def verify_names(title, found_titles):
         close = [(n, tok) for tok, n in seen.items() if n >= len(found_titles) * 0.25 and _similar(tok, word) >= 0.75]
         if close:
             fixes[word] = max(close)[1]
-        elif i == 0:
+        else:
             return None
     return fixes
+
+
+def rename(value, wrong, right):
+    """계획 속의 모든 글(에이전트가 써 준 설명판 포함)에서 잘못 들은 이름을 고친다."""
+    if isinstance(value, dict):
+        return {k: rename(v, wrong, right) for k, v in value.items()}
+    if isinstance(value, list):
+        return [rename(v, wrong, right) for v in value]
+    return value.replace(wrong, right) if isinstance(value, str) else value
+
+
+def _fits(names, found):
+    """찾은 것의 제목이 주제와 맞는 정도(0~1). names는 같은 주제의 다른 이름들(한국어, 영어)이고, 가장 잘 맞는 것을 쓴다."""
+    text = re.sub(r"[^가-힣a-z0-9]", "", found.lower())
+    best = 0
+    for name in names:
+        words = [w for w in re.findall(r"[가-힣]+|[a-z0-9]+", name.lower()) if w != "vs"]
+        if words:
+            best = max(best, sum(w in text for w in words) / len(words))
+    return best
+
+
+def pick_images(names, found, busy=("ytimg.com",)):
+    """(주소, 제목)들을 주제에 맞는 순서로. 제목에 주제 이름이 다 있는 것이 넉넉하면 나머지는 버린다."""
+    fit = {url: _fits(names, title) for url, title in found}
+    # 영상 표지는 낚시 글자가 크게 박혀 있어 같은 점수면 뒤로 보낸다
+    order = sorted(fit, key=lambda url: (-fit[url], any(b in url for b in busy)))
+    sure = [url for url in order if fit[url] == 1]
+    return (sure if len(sure) >= WANT else order)[:16]
 
 
 class Media:
@@ -145,31 +181,39 @@ class Media:
                 en = []  # 영어 검색어도 잘못 들은 이름으로 만든 것이다
             for wrong, right in fixes.items():
                 log.info("이름 교정: %s → %s", wrong, right)
-                plan = {k: v.replace(wrong, right) for k, v in plan.items()}
+                plan = rename(plan, wrong, right)
         # 한국어 결과를 우선하되 영어 결과를 섞어 한쪽이 빈약해도 채워지게 한다
-        ko, en = [u for u, _ in ko], [u for u, _ in en]
-        return plan, list(dict.fromkeys([*ko[:8], *en[:5], *ko[8:], *en[5:]]))[:16]
+        return plan, pick_images([plan["title"], plan["image_query_en"]], [*ko[:8], *en[:5], *ko[8:], *en[5:]])
 
     async def images(self, urls, on_ready):
-        """받아지는 대로 on_ready(목록)을 불러 첫 그림을 빨리 띄운다."""
-        ready, marks = [], []
-        tasks = [asyncio.create_task(self._download(u)) for u in urls]
+        """주제에 잘 맞는 순서(urls)대로 채우되, 느린 사진 하나 때문에 첫 화면이 늦지 않게 한다."""
+        ready, marks, shown = {}, [], []
+        rank = {asyncio.create_task(self._download(u)): i for i, u in enumerate(urls)}
+        left, enough_at = set(rank), None
+
+        def best():
+            return shown + [ready[i] for i in sorted(ready) if ready[i] not in shown]  # 이미 뜬 사진의 자리는 바꾸지 않는다
         try:
-            for done in asyncio.as_completed(tasks):
-                got = await done
-                if got and not any(_same(got[1], m) for m in marks):
-                    ready.append(got[0])
-                    marks.append(got[1])
-                    if len(ready) in (3, WANT):
-                        await on_ready(list(ready))
-                    if len(ready) >= WANT:
-                        break
+            while left and len(ready) < WANT:
+                done, left = await asyncio.wait(left, timeout=PATIENCE / 2, return_when=asyncio.FIRST_COMPLETED)
+                for task in sorted(done, key=rank.get):
+                    got = task.result()
+                    if got and not any(_same(got[1], m) for m in marks):
+                        ready[rank[task]] = got[0]
+                        marks.append(got[1])
+                if len(ready) >= 3 and not shown:
+                    enough_at = enough_at or time.monotonic()
+                    top_done = all(rank[t] > sorted(ready)[2] for t in left)
+                    if top_done or time.monotonic() - enough_at > PATIENCE:
+                        shown = best()[:3]
+                        await on_ready(list(shown))
         finally:
-            for t in tasks:
+            for t in rank:
                 t.cancel()
-        if ready and len(ready) not in (3, WANT):
-            await on_ready(list(ready))
-        return ready
+        final = best()[:WANT]
+        if final and final != shown:
+            await on_ready(final)
+        return final
 
     # ---------- 글 자료 ----------
     @staticmethod
@@ -210,10 +254,13 @@ class Media:
             log.warning("영상 검색 실패 %r: %s", query, e)
             return []
         return [
-            {"id": e["id"], "title": e.get("title") or ""}
+            # 앞부분은 인사와 로고라 건너뛴다
+            {"id": e["id"], "title": e.get("title") or "", "start": int(min(60, e["duration"] / 6)) if e["duration"] > 60 else 0}
             for e in entries
             if e.get("duration") and 15 <= e["duration"] <= 1500
-        ][:5]
+        ]
 
-    async def videos(self, query):
-        return await asyncio.to_thread(self._search_videos, query) if query else []
+    async def videos(self, query, names=()):
+        """names(주제 이름들)가 제목에 있는 영상을 앞에 둔다."""
+        found = await asyncio.to_thread(self._search_videos, query) if query else []
+        return sorted(found, key=lambda v: -_fits(names, v["title"]) - _fits([query], v["title"]))[:5]

@@ -10,6 +10,7 @@ for _bin in _nvidia.glob("*/bin"):
     os.add_dll_directory(str(_bin))
     os.environ["PATH"] = f"{_bin};{os.environ['PATH']}"
 
+import numpy as np  # noqa: E402
 from ctranslate2 import get_cuda_device_count  # noqa: E402
 from faster_whisper import WhisperModel  # noqa: E402
 
@@ -30,12 +31,39 @@ def is_garbage(text):
     return bool(re.search(r"(.{1,6}?)\1{7,}", text))
 
 
+RATE = 16000
+TOGETHER = 16  # 이어진 말은 이만큼(초)까지 합쳐서 다시 듣는다
+CONNECTED = 2  # 앞말이 끝나고 이만큼(초) 안에 시작했으면 이어진 말로 본다
+
+
 class Transcriber:
     def __init__(self, model="large-v3-turbo", language="ko", device=None):
         self.language = language
         device = device or ("cuda" if get_cuda_device_count() else "cpu")
         self.beam = 5 if device == "cuda" else 1  # CPU에서는 조금 덜 정확해도 대화 속도를 따라가야 한다
         self.model = WhisperModel(model, device=device, compute_type="float16" if device == "cuda" else "int8")
+
+        self.last = {}  # 화자 -> (소리, 글, 끝난 시각)
+
+    def listen(self, source, audio, ended):
+        """(글, 앞줄을 대신하는지). 말을 짧게 끊어 들으면 "자바 버전"이 "잡아 버전"이 된다.
+        그래서 이어진 말은 앞 토막과 합쳐 다시 듣고, 앞줄을 더 정확한 글로 바꾼다."""
+        text = ""
+        before, said, until = self.last.get(source, (None, "", 0))
+        gap = ended - len(audio) / RATE - until
+        if said and gap < CONNECTED and (len(before) + len(audio)) / RATE <= TOGETHER:
+            if gap < 0:  # 쉬지 않고 이어진 말은 앞 토막의 끝이 새 토막에 겹쳐 있다
+                before = before[: max(0, len(before) + int(gap * RATE))]
+            whole = np.concatenate([before, np.zeros(int(max(gap, 0) * RATE), np.float32), audio])
+            text = self(whole)
+            alone = "" if len(text) > len(said) * 1.15 else self(audio)
+            if len(text) >= (len(said) + len(alone)) * 0.8:  # 합쳐 듣다가 말을 빠뜨렸으면 따로 들은 것을 쓴다
+                self.last[source] = whole, text, ended
+                return text, True
+            text = alone
+        text = text or self(audio)
+        self.last[source] = audio, text, ended
+        return text, False
 
     def __call__(self, audio):
         segments, _ = self.model.transcribe(

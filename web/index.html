@@ -9,32 +9,33 @@
   * { box-sizing:border-box; margin:0 }
   [hidden] { display:none !important }
   body { height:100vh; overflow:hidden; background:var(--bg); color:var(--text); font-family:"Pretendard","Malgun Gothic",sans-serif;
-         display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:14px; padding:20px 24px 16px }
+         display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto; gap:14px; padding:20px 24px 16px }
   header { min-height:56px }
   h1 { font-size:clamp(30px,4.6vw,60px); line-height:1.12; letter-spacing:-.02em; word-break:keep-all }
   #summary small { font-size:13px; color:#8d9092; margin-left:10px; white-space:nowrap }
-  #summary { margin-top:8px; font-size:clamp(17px,1.75vw,25px); line-height:1.45; color:#d5d6d6; max-width:62em; word-break:keep-all }
+  #summary { margin-top:8px; font-size:clamp(18px,2.3vw,36px); line-height:1.38; color:#d5d6d6; max-width:52em; word-break:keep-all }
 
   #stage { display:grid; gap:12px; min-height:0; grid-template-columns:minmax(0,1.9fr) minmax(0,1fr); grid-template-rows:repeat(2,minmax(0,1fr)) }
   #stage > div { position:relative; overflow:hidden; border-radius:10px; background:var(--panel); min-height:0 }
   #main { grid-row:1 / 3 }
+  #stage.reading { grid-template-columns:minmax(0,3fr) minmax(0,1fr) }
   #stage.single { grid-template-columns:1fr } #stage.single .side { display:none }
   .pic { position:absolute; inset:0; opacity:0; transition:opacity .5s }
   .pic.on { opacity:1 }
   .pic i { position:absolute; inset:-24px; background-size:cover; background-position:center; filter:blur(22px) brightness(.45) }
   .pic img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
   #video { position:absolute; inset:0 } #video iframe { width:100%; height:100%; border:0; display:block }
-  /* 설명판: 디스코드가 화질을 낮춰도 읽히도록 글자를 크게 쓴다 */
+  /* 설명판: 디스코드가 작게, 흐리게 보여 줘도 읽히도록 칸이 차는 만큼 글자를 키운다 (fitBoard) */
   #board { position:absolute; inset:0; background:var(--panel); display:flex; flex-direction:column; gap:clamp(10px,1.8vh,20px); padding:clamp(16px,2.6vh,30px) clamp(18px,2.2vw,34px); overflow:hidden }
   #board ol, #board table { flex:1; min-height:0 }
   #board ol { list-style:none; padding:0; display:flex; flex-direction:column; justify-content:space-evenly }
-  #board li { display:grid; grid-template-columns:minmax(5.5em,.42fr) 1fr; gap:4px 20px; align-items:baseline; font-size:clamp(17px,1.75vw,26px); line-height:1.4; word-break:keep-all }
+  #board li { display:grid; grid-template-columns:minmax(4.5em,.36fr) 1fr; gap:.1em .9em; align-items:baseline; line-height:1.32; word-break:keep-all }
   #board li b, #board th { color:var(--accent); font-weight:700; text-align:left }
-  #board ol.steps li { grid-template-columns:2.1em minmax(5em,.4fr) 1fr; position:relative }
-  #board ol.steps li::before { content:counter(s); counter-increment:s; width:1.75em; height:1.75em; border-radius:50%; background:var(--accent); color:var(--bg); font-weight:700; text-align:center; line-height:1.75em; align-self:start }
+  #board ol.steps li { grid-template-columns:1.9em minmax(4em,.32fr) 1fr; position:relative }
+  #board ol.steps li::before { content:counter(s); counter-increment:s; width:1.6em; height:1.6em; border-radius:50%; background:var(--accent); color:var(--bg); font-weight:700; text-align:center; line-height:1.6em; align-self:start }
   #board ol.steps { counter-reset:s }
-  #board ol.steps li:not(:last-child)::after { content:""; position:absolute; left:calc(.875em - 1px); top:2em; width:2px; height:calc(100% - .7em); background:var(--line) }
-  #board table { width:100%; border-collapse:collapse; font-size:clamp(17px,1.75vw,26px); line-height:1.35; word-break:keep-all }
+  #board ol.steps li:not(:last-child)::after { content:""; position:absolute; left:calc(.8em - 1px); top:1.8em; width:2px; height:calc(100% - .7em); background:var(--line) }
+  #board table { width:100%; border-collapse:collapse; line-height:1.28; word-break:keep-all }
   #board td, #board th { padding:8px 12px 8px 0; border-top:1px solid var(--line); vertical-align:middle } #board thead th { border:0; color:var(--text); font-size:1.12em }
   #board tbody th { width:22% }
   #map { position:absolute; inset:0; width:100%; height:100%; border:0 }
@@ -96,7 +97,7 @@ let ws, card = null, paused = false, slot = 0, player = null, playerReady = fals
 const send = m => ws.readyState === 1 && ws.send(JSON.stringify(m));
 
 function connect() {
-  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws = new WebSocket(`ws://${location.host}/ws${location.search}`);
   ws.onmessage = e => { const m = JSON.parse(e.data); ({ card: onCard, status: onStatus, devices: onDevices, line: onLine, wiki: onWiki, ais: onAis })[m.type](m); };
   ws.onclose = () => { $('#dot').className = 'bad'; setTimeout(connect, 1500); };
 }
@@ -133,7 +134,8 @@ function layout() {
   const n = card.images.length, now = mode();
   $('#video').hidden = now !== 'video'; $('#map').hidden = now !== 'map'; $('#board').hidden = now !== 'board';
   $('#swap').hidden = modes().length < 2; $('#swap').textContent = LABEL[nextMode()];
-  $('#stage').classList.toggle('single', n < 2);
+  $('#stage').classList.toggle('single', n < 2); $('#stage').classList.toggle('reading', now === 'board');
+  fitBoard();
   if (!n) { $('#main').querySelectorAll('.pic').forEach(p => p.remove()); delete $('#main').dataset.src; return; }
   // 큰 칸의 사진은 지도나 영상 밑에도 깔아 둔다. 그것들이 열리는 동안 이전 주제 그림이 비치지 않는다
   put($('#main'), card.images[slot % n]); put($('#s1'), card.images[(slot + 1) % n]); put($('#s2'), card.images[(slot + 2) % n]);
@@ -153,6 +155,17 @@ function drawBoard(b) {
   }
   $('#board').replaceChildren(...parts);
 }
+/* 넘치지 않는 가장 큰 글자를 찾는다 */
+function fitBoard() {
+  const b = $('#board'); if (b.hidden || !b.firstChild) return;
+  let low = 14, high = Math.min(64, innerWidth * .036);
+  for (let i = 0; i < 7; i++) {
+    const size = (low + high) / 2; b.style.fontSize = size + 'px';
+    if (b.scrollHeight <= b.clientHeight && b.scrollWidth <= b.clientWidth && b.firstChild.scrollHeight <= b.firstChild.clientHeight) low = size; else high = size;
+  }
+  b.style.fontSize = low * .94 + 'px';  // 줄 사이가 조금 뜨게
+}
+addEventListener('resize', fitBoard);
 setInterval(() => { if (card && card.images.length > 3) { slot += 1; layout(); } }, 9000);
 
 /* ---------- 유튜브: 항상 음소거. 소리가 나면 프로그램이 영상 소리를 대화로 듣는다 ---------- */
@@ -166,7 +179,8 @@ function onYouTubeIframeAPIReady() {
 }
 function play() {
   if (!playerReady || !card || !card.videos[videoIndex]) return;
-  player.mute(); player.loadVideoById(card.videos[videoIndex].id);
+  const v = card.videos[videoIndex];
+  player.mute(); player.loadVideoById({ videoId: v.id, startSeconds: v.start || 0 });
 }
 function nextVideo() {  // 외부 재생이 막힌 영상이면 다음 후보로, 다 막혔으면 사진으로
   if (!card) return;
