@@ -29,9 +29,10 @@ class Segmenter:
     SILENCE = 0.6
     MIN_SPEECH = 0.25
     PRE_ROLL = 0.5
-    # 여럿이 쉬지 않고 떠들면 0.6초 틈이 거의 없다. 5초가 넘으면 숨 쉬는 틈에서도 끊어 화면이 따라가게 한다
-    LONG, SHORT_SILENCE = 5.0, 0.2
-    MAX_LEN = 9.0
+    # 여럿이 쉬지 않고 떠들면 0.6초 틈이 거의 없다. 3초가 넘으면 숨 쉬는 틈에서도 끊어 화면이 따라가게 한다.
+    # 짧게 끊어 틀리게 들은 말은 stt.py가 앞말과 합쳐 다시 듣고 바로잡는다
+    LONG, SHORT_SILENCE = 3.0, 0.2
+    MAX_LEN = 6.0
 
     def __init__(self):
         self.vad = get_vad_model()

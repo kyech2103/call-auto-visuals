@@ -8,7 +8,7 @@ CASES = [("트럼프 관세 정책", "관세 때문에 환율이 오른다는 �
 async def main():
     b, m = Brain(SERVER_EXE, MODEL), Media(); await b.start(DATA / "llama.log")
     for title, about, layout in CASES:
-        t = time.monotonic(); src, sites = await m.texts(title, *board_queries({"title": title, "about": about, "prefer": layout})); t1 = time.monotonic()
+        t = time.monotonic(); src, sites = await m.pages(title, about) if layout in ("facts", "compare") else await m.texts(title, *board_queries({"title": title, "about": about, "prefer": layout})); t1 = time.monotonic()
         r = await b.board(title, about, layout, src) if src else None
         print(f"## {title} ({layout}) 검색 {t1 - t:.1f}초 작성 {time.monotonic() - t1:.1f}초 {sites}"); print(json.dumps(r, ensure_ascii=False, indent=0) if r else "없음")
     await b.close(); await m.close()

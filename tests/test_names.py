@@ -29,7 +29,17 @@ assert not is_central(duo, "듀오링고 깔았어", (lamb, 95), 100)  # 다른 
 assert is_central(duo, "듀오링고가 뭐야", None, 100)  # 물어봄
 assert is_central({"title": "아이폰 17 vs 갤럭시 S25"}, "카메라는", ({"title": "아이폰 vs 갤럭시"}, 95), 100)
 assert not is_central({"title": "라면 vs 우동"}, "우동", ({"title": "아이폰 vs 갤럭시"}, 95), 100)
+from app import is_vague
+for t in ("", "none", "게임 내 절벽 위치", "디스코드 서버", "유튜버", "새해 목표"): assert is_vague({"title": t, "wiki": ""}), t
+for t in ("오징어 게임", "게임보이", "듀오링고", "마피아 게임"): assert not is_vague({"title": t, "wiki": ""}), t
+assert not is_vague({"title": "게임 오브 스론즈", "wiki": "게임 오브 스론즈"})
 print("중심 화제 규칙 테스트 통과")
+
+from brain import lookalikes
+source = "아이폰 17 프로 맥스는 5,088mAh, 아이폰17 프로는 배터리가. GTX 1080 Ti 11GB, GTX 1080 title 8GB"
+assert lookalikes("갤럭시 S26 울트라 vs 아이폰 17 프로", source) == ["아이폰 17 프로 맥스"]
+assert lookalikes("아이폰 17 프로 vs 아이폰 17 프로 맥스", source) == [] and lookalikes("GTX 1080", source) == ["GTX 1080 Ti"]
+print("비슷한 이름의 다른 모델 테스트 통과")
 
 from app import App
 a = App.__new__(App); a.clock = lambda: 1.0; a.lines, a.unseen, a.fresh, a.wake = [], 0, [], type("W", (), {"set": lambda s: None})()

@@ -47,13 +47,13 @@ BROWSERS = [
 
 CONTEXT_SECONDS = 120  # 판단할 때 돌아보는 대화 길이
 CONTEXT_LINES = 14
-REFINE_GAP = 12  # 같은 주제 안의 세부 전환은 이 간격보다 자주 하지 않는다
-SIBLING_GAP = 30
+REFINE_GAP = 6  # 같은 주제 안의 세부 전환은 이 간격보다 자주 하지 않는다
+SIBLING_GAP = 12
 BOARD_GAP = 30  # 읽는 중에 설명판이 자꾸 바뀌지 않게 한다
-COMMON_GAP = 45  # 물이나 라면처럼 다들 아는 것의 사진은 화면이 한참 그대로일 때만 띄운다. 환율처럼 설명이 필요한 것은 예외
+COMMON_GAP = 15  # 물이나 라면처럼 다들 아는 것의 사진은 화면이 한참 그대로일 때만 띄운다. 환율처럼 설명이 필요한 것은 예외
 
-HOLD = 20  # 한마디로 나온 화제가 이만큼 안에 다시 이어지지 않으면 스쳐 간 말로 본다
-LONG_TALK = 30  # 이보다 길게 얘기했으면 한 번 만에 중심 화제로 인정한다 (글자 수)
+HOLD = 30  # 한마디로 나온 화제가 이만큼 안에 다시 이어지지 않으면 스쳐 간 말로 본다
+LONG_TALK = {"specific": 12, "common": 30}  # 이보다 길게 얘기했으면 한 번 만에 중심 화제로 인정한다 (글자 수). 흔한 말은 더 깐깐하게 본다
 ASKING = re.compile(r"뭐야|뭐냐|뭔데|뭐지|뭐임|뭔지|무슨 뜻|들어봤|들어 봤|모르겠|몰라\?|알아\?|찾아봐|찾아 봐|보여줘|보여 줘")
 AGENT_REST = 30  # 에이전트가 실패하면 이만큼 쉬었다가 다시 묻는다
 SOLID = re.compile(r"[가-힣A-Za-z0-9]")  # 공백, 기호, ㅋㅋ을 뺀 글자
@@ -70,9 +70,18 @@ def same_topic(old, new):
     return SequenceMatcher(None, *(unicodedata.normalize("NFD", t) for t in (a, b))).ratio() >= 0.85  # 밴쿠버, 벤쿠버
 
 
+# "게임 내 절벽 위치", "디스코드 서버"처럼 검색해도 얻을 것이 없는 제목. "오징어 게임" 같은 진짜 이름은 걸리지 않아야 한다
+VAGUE = re.compile(r"(?i)^(none|null|없음)?$|^(게임|방송|통화|친구)( 내| 속| 안| 중)?\s|^(게임|방송|통화|친구|서버|유튜버|연예인|이사)$|\s(서버|위치|회의|목표|설정|닮은꼴( 연예인)?)$")
+
+
+def is_vague(result):
+    """이름이 아니라 상황을 뭉뚱그린 제목인지. 위키백과에 그 이름의 문서가 있다고 보면 믿는다 ("게임 오브 스론즈")."""
+    return bool(VAGUE.search(result["title"])) and result.get("wiki") != result["title"]
+
+
 def is_central(result, talk, held, now):
     """한마디 툭 나온 말이 아니라 실제로 얘기하는 화제인지. held는 (직전에 미뤄 둔 판단, 시각)."""
-    if len(SOLID.findall(talk)) >= LONG_TALK or ASKING.search(talk):
+    if len(SOLID.findall(talk)) >= LONG_TALK[result.get("kind", "specific")] or ASKING.search(talk):
         return True
     if not held or now - held[1] > HOLD:
         return False
@@ -100,7 +109,7 @@ def board_queries(plan):
     if plan["prefer"] == "compare":
         title = title.replace(" vs ", " ")
         return title + " 차이", title + " 비교"
-    return title + " 뜻", about if title.split()[0] in about else f"{title} {about}".strip()
+    return title + " 뜻", plan.get("search") or (about if title.split()[0] in about else f"{title} {about}".strip())
 
 
 class App:
@@ -241,7 +250,7 @@ class App:
                     if not self.card or worth_changing(self.card["title"], result, self.clock() - self.shown_at):
                         self.show(result)
                     continue
-            if result["action"] == "keep" or self.paused:
+            if result["action"] == "keep" or self.paused or is_vague(result):
                 continue
             try:
                 if self.card and not worth_changing(self.card["title"], result, self.clock() - self.shown_at):
@@ -297,7 +306,7 @@ class App:
     async def _show(self, plan):
         started = time.monotonic()
         previous = self.card
-        card = {"id": self.next_id, "title": plan["title"], "prefer": plan["prefer"], "wiki": plan["wiki"], "images": [], "videos": [], "board": None, "summary": None,
+        card = {"id": self.next_id, "title": plan["title"], "prefer": plan["prefer"], "wiki": plan["wiki"], "images": [], "videos": [], "board": None, "summary": None, "chips": [],
                 "about": plan["about"], "rewritten": 0}
         self.next_id += 1
         self.card = card  # 검색 중에도 다음 판단이 새 주제를 기준으로 하도록 먼저 바꾼다
@@ -353,20 +362,28 @@ class App:
                 card.update(board={**made, "layout": plan["prefer"]}, prefer=plan["prefer"])
             await publish()
             return
-        sources, sites = await self.media.texts(card["title"], *board_queries(plan))
+        sources, sites = "", []
+        if plan["prefer"] in ("facts", "compare"):  # 사양과 가격은 검색 요약문에 잘 안 나와서 페이지를 열어 표를 읽는다
+            sources, sites = await self.media.pages(card["title"], plan.get("search") or card["title"] + " 스펙 가격")
+        if not sources:
+            sources, sites = await self.media.texts(card["title"], *board_queries(plan))
         if not sources:
             sources, sites = await self.ask_wiki(card["title"]), ["ko.wikipedia.org"]
         made = await self.brain.board(card["title"], plan.get("about", ""), plan["prefer"], sources) if sources and self.brain else None
         if not card["summary"] or made and made["summary"]:
             card["summary"] = {"text": made["summary"] if made else "", "sites": sites}  # 비어 있으면 화면이 위키백과 설명을 찾는다
-        if made and made["items"]:
+        if made and made["items"] and plan["prefer"] in BOARD_HOW:
             card.update(board={**made, "layout": plan["prefer"], "sites": sites}, prefer=plan["prefer"])
+        elif made:
+            card["chips"] = made["items"]  # 사진과 영상에는 설명 밑에 짧은 정보만 붙인다
         log.info("설명 %.1f초: %s%s", time.monotonic() - started, card["title"], " (설명판)" if card["board"] else "")
         await publish()
 
     def rewrite_board(self, plan):
         """주제는 그대로인데 "그게 정확히 뭐야?"처럼 궁금한 것이 드러나면 설명판만 다시 쓴다."""
         card = self.card
+        if plan["prefer"] == card["prefer"] == "facts" and card["board"]:
+            return  # 사양은 얘기가 이어져도 그대로다. 읽는 중인 표를 바꾸지 않는다
         if plan["prefer"] not in BOARD_HOW or not same_topic(card["title"], plan["title"]) or plan["about"] == card["about"]:
             return
         if card["rewritten"] and self.clock() - card["rewritten"] < BOARD_GAP:

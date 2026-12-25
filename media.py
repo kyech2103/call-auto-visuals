@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import av
+import lxml.html
 import numpy as np
 import yt_dlp
 from ddgs import DDGS
@@ -111,6 +112,47 @@ def pick_images(names, found, busy=("ytimg.com",)):
     order = sorted(fit, key=lambda url: (-fit[url], any(b in url for b in busy)))
     sure = [url for url in order if fit[url] == 1]
     return (sure if len(sure) >= WANT else order)[:16]
+
+
+NOT_READ = ("youtube.com", "namu.wiki", "instagram.com", "facebook.com", "x.com", "tiktok.com")  # 글이 없거나 프로그램이 읽는 것을 막는 곳
+
+
+def readable(url):
+    """직접 열어 읽을 만한 웹 문서인지. 광고 링크와 내부 주소는 뺀다."""
+    u = urlsplit(url)
+    host = u.hostname or ""
+    return u.scheme in ("http", "https") and "." in host and not re.fullmatch(r"[\d.]+|.*:.*|.*\.(local|internal)", host) and not host.endswith(NOT_READ)
+
+
+def pull_facts(page, words, room=1500):
+    """웹 문서에서 사양표의 줄과 숫자가 든 문장만 순서대로 뽑는다. words는 찾는 대상의 이름들."""
+    try:
+        tree = lxml.html.fromstring(page)
+    except (lxml.etree.LxmlError, ValueError):
+        return ""
+    for e in tree.xpath("//script|//style|//noscript|//nav|//footer|//aside|//form|//button|//select"):
+        e.drop_tree()
+    clean = lambda e: re.sub(r"\s+", " ", e.text_content()).strip()
+    found = []
+    for e in tree.iter("tr", "dt", "li", "p", "h1", "h2", "h3"):
+        if e.tag == "tr":
+            text, worth = " | ".join(t for c in e.iterchildren("td", "th") if (t := clean(c))), 2
+        elif e.tag == "dt":
+            after = e.getnext()
+            text, worth = clean(e) + " | " + (clean(after) if after is not None and after.tag == "dd" else ""), 2
+        elif next(e.iterancestors("tr"), None) is not None:  # 표 안의 문단은 위에서 이미 읽었다
+            continue
+        else:
+            text, worth = clean(e), 0
+        if 6 <= len(text) <= 320:
+            worth += 2 * any(w in text.lower() for w in words) + bool(re.search(r"\d", text)) + (e.tag in ("h1", "h2", "h3"))
+            found.append((worth, len(found), text))
+    picked = []
+    for worth, at, text in sorted(found, key=lambda f: (-f[0], f[1])):
+        if worth >= 2 and room > len(text) and all(text != t for _, t in picked):
+            picked.append((at, text))
+            room -= len(text)
+    return "\n".join(t for _, t in sorted(picked))
 
 
 class Media:
@@ -219,7 +261,8 @@ class Media:
     @staticmethod
     def _search_text(query, engine):
         try:
-            return DDGS(timeout=5).text(query, region="kr-kr", safesearch="on", max_results=7, backend=engine)
+            found = DDGS(timeout=5).text(query, region="kr-kr", safesearch="on", max_results=7, backend=engine)
+            return [x for x in found if "bing.com/aclick" not in x["href"]]  # 광고
         except Exception as e:
             log.warning("글 검색 실패 %s %r: %s", engine, query, str(e)[:80])
             return []
@@ -242,6 +285,47 @@ class Media:
                 sites = [urlsplit(x["href"]).netloc.removeprefix("www.") for x in found.values()]
                 return "\n".join(f"- {x['title']}: {x['body'][:260]}" for x in found.values())[:3500], sorted(dict.fromkeys(sites), key=lambda s: s != "namu.wiki")[:3]
         return "", []
+
+    async def _read(self, url, words):
+        url = re.sub(r"^https?://blog\.naver\.com/", "https://m.blog.naver.com/", url)  # PC용 주소는 본문이 다른 틀 안에 있다
+        try:
+            async with self.http.get(url) as r:
+                if r.status != 200 or "html" not in r.headers.get("Content-Type", ""):
+                    return ""
+                data = b""
+                async for chunk in r.content.iter_chunked(65536):
+                    data += chunk
+                    if len(data) > 2_500_000:
+                        break
+                text = data.decode(r.charset or "utf-8", "replace")
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, LookupError):
+            return ""
+        return await asyncio.to_thread(pull_facts, text, words)
+
+    async def pages(self, title, query, enough=3):
+        """사양이나 가격처럼 검색 요약문에는 잘 안 나오는 것을 페이지를 열어 읽는다. (자료, 출처 사이트들)"""
+        words = [w for w in title.lower().split() if len(w) >= 2 and w != "vs"]
+        hits = []
+        for wait in (0, 0.4, 0.8):  # 검색이 무작위로 빈 결과를 줄 때가 있다
+            await asyncio.sleep(wait)
+            asks = [asyncio.to_thread(self._search_text, q, e) for q, e in dict.fromkeys([(query, "yahoo"), (query, "startpage"), (title, "yahoo")])]
+            for got in await asyncio.gather(*asks):
+                hits += [x for x in got if x["href"] not in {h["href"] for h in hits} and readable(x["href"])]
+            if hits:
+                break
+        # 이름이 제목에 많이 든 문서부터. 다른 제품의 사양을 가져오지 않게 한다. 같으면 한국어 문서부터 (원화 가격, 한글 이름)
+        hits.sort(key=lambda x: (-sum(w in x["title"].lower() for w in words), not re.search(r"[가-힣]", x["title"] + x["body"])))
+        hits = hits[:6]
+        jobs = {asyncio.ensure_future(self._read(x["href"], words)): x for x in hits}
+        left, read, until = set(jobs), [], time.monotonic() + 3
+        while left and len(read) < enough and (rest := until - time.monotonic()) > 0:
+            done, left = await asyncio.wait(left, timeout=rest, return_when=asyncio.FIRST_COMPLETED)
+            read += [(jobs[t], t.result()) for t in done if len(t.result()) >= 80]
+        for t in left:
+            t.cancel()
+        parts = [f"## {x['title']}\n{x['body'][:200]}\n{text}" for x, text in read] + [f"- {x['title']}: {x['body'][:260]}" for x in hits if x not in [r[0] for r in read]]
+        sites = [urlsplit(x["href"]).netloc.removeprefix("www.") for x in ([r[0] for r in read] or hits)]
+        return "\n".join(parts)[:6000], list(dict.fromkeys(sites))[:3]
 
     # ---------- 유튜브 ----------
     @staticmethod

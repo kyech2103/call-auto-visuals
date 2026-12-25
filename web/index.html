@@ -34,6 +34,9 @@
   #board ol.steps li { grid-template-columns:1.9em minmax(4em,.32fr) 1fr; position:relative }
   #board ol.steps li::before { content:counter(s); counter-increment:s; width:1.6em; height:1.6em; border-radius:50%; background:var(--accent); color:var(--bg); font-weight:700; text-align:center; line-height:1.6em; align-self:start }
   #board ol.steps { counter-reset:s }
+  #board ol.facts { justify-content:stretch } #board ol.facts li { flex:1; align-items:center; border-top:1px solid var(--line) } #board ol.facts li:first-child { border:0 }
+  #chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px } #chips:empty { display:none }
+  #chips span { font-size:clamp(15px,1.7vw,26px); padding:.2em .7em; border-radius:8px; background:var(--panel) } #chips b { color:var(--accent); margin-right:.5em }
   #board ol.steps li:not(:last-child)::after { content:""; position:absolute; left:calc(.8em - 1px); top:1.8em; width:2px; height:calc(100% - .7em); background:var(--line) }
   #board table { width:100%; border-collapse:collapse; line-height:1.28; word-break:keep-all }
   #board td, #board th { padding:8px 12px 8px 0; border-top:1px solid var(--line); vertical-align:middle } #board thead th { border:0; color:var(--text); font-size:1.12em }
@@ -65,7 +68,7 @@
 </style>
 </head>
 <body>
-<header><h1 id="title"></h1><p id="summary"></p></header>
+<header><h1 id="title"></h1><p id="summary"></p><div id="chips"></div></header>
 <main id="stage" hidden>
   <div id="main"><div id="video" hidden></div><iframe id="map" title="지도" hidden></iframe><div id="board" hidden></div></div><div class="side" id="s1"></div><div class="side" id="s2"></div>
 </main>
@@ -201,6 +204,8 @@ function onCard({ card: next, history }) {
   const said = JSON.stringify([card.id, card.summary]);
   if (said !== described) { described = said; describe(card); }
   if (fresh) { slot = 0; videoIndex = 0; videoBroken = false; chosen = null; $('#map').src = card.prefer === 'map' ? 'https://maps.google.com/maps?output=embed&hl=ko&q=' + encodeURIComponent(card.title) : 'about:blank'; if (playerReady) player.stopVideo(); }
+  $('#chips').replaceChildren(...(card.chips || []).map(i => {
+    const e = document.createElement('span'), b = document.createElement('b'); b.textContent = i.name; e.append(b, i.text); return e; }));
   if (card.board) drawBoard(card.board);
   if (card.videos.length && !hadVideo) play();
   layout();
