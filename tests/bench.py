@@ -1,4 +1,5 @@
-"""실제 통화 글로 주제 추적을 채점한다. 사용법: bench.py local|stand-in <글 폴더> [-v]   (글은 "분:초 말" 한 줄씩, 정답은 gold.py)
+"""실제 통화 글로 주제 추적을 채점한다. 사용법: bench.py local|stand-in|claude-haiku <글 폴더> [-v] [녹음 시작 끝]   (글은 "분:초 말" 한 줄씩, 정답은 gold.py)
+진짜 에이전트는 구독 한도를 쓰므로 "JCLQ-MfTk5g 7:45 12:45"처럼 한 구간만 잴 수 있다.
 시간을 아끼려고 녹음 3개를 반씩 잘라 6개를 한 서버에서 동시에 돌린다. 그래서 답 하나의 속도는 여기 말고 check_topics.py로 잰다."""
 import asyncio, re, subprocess, sys, time
 from pathlib import Path
@@ -8,19 +9,20 @@ import app as m
 from media import Media
 from brain import Brain
 from check_agent import StandIn, record
-from gold import GOLD
+from agent import AGENTS, AgentBrain
+from gold import GOLD, t as clock
 
 LATE = 15  # 주제가 끝나고 이만큼 안에 떠도 맞은 것으로 본다
 
-async def run(name, half, mode, slot, folder, media):
-    lines, now, shows = list(record(folder / f"{name}.txt")), [0.0], []; cut = len(lines) // 2
+async def run(name, first, last, mode, slot, folder, media):
+    lines, now, shows = list(record(folder / f"{name}.txt")), [0.0], []
     a = m.App(); a.clock = lambda: now[0]; a.shown_at = -99.0; a.rewrite_board = lambda p: None
-    b = a.brain = StandIn() if mode == "stand-in" else Brain(m.SERVER_EXE, m.MODEL)
+    b = a.brain = AgentBrain(mode) if mode in AGENTS else StandIn() if mode == "stand-in" else Brain(m.SERVER_EXE, m.MODEL)
     b.slot = slot; await b.start(m.DATA / "llama.log")
     b.usage.update(dict.fromkeys(b.usage, 0))
     checks = []
-    if half: [a.hear(w, x.removeprefix("+"), x.startswith("+")) for _, w, x in lines[:cut][-20:]]; a.unseen = 0; a.fresh.clear()  # 뒤쪽 반은 앞의 말을 들은 상태에서 시작한다
-    lines = lines[cut:] if half else lines[:cut]
+    for _, w, x in lines[:first][-20:]: a.hear(w, x.removeprefix("+"), x.startswith("+"))  # 중간부터 잴 때는 앞의 말을 들은 상태에서 시작한다
+    a.unseen = 0; a.fresh.clear(); lines = lines[first:last]
     async def check(p, before):  # 진짜 프로그램처럼 검색에 나오는 이름일 때만 띄운다
         found = await media.look_up(p)
         if found: a.card = {"title": found[0]["title"]}; shows.append((now[0], found[0]["title"]))
@@ -34,13 +36,16 @@ async def run(name, half, mode, slot, folder, media):
             if loop.done(): loop.result()
             await asyncio.sleep(.003)
         while checks: await checks.pop()
+        if a.ai_error: break  # 로그인이나 한도 문제면 더 묻지 않는다
     loop.cancel(); await b.close()
+    if a.ai_error: print("멈춤:", a.ai_error)
     return name, lines[-1][0] - lines[0][0], shows, b.usage
 
-def grade(name, shows, verbose):
+def grade(name, shows, verbose, start, end):
+    gold = [r for r in GOLD[name] if start <= r[0] and r[1] <= end]
     fits = lambda title, row: bool(re.search(row[2], title, re.I))
     hit, delays, wrong = 0, [], []
-    for row in (r for r in GOLD[name] if r[3]):
+    for row in (r for r in gold if r[3]):
         # 앞서 뜬 화면이 아직 떠 있어도 그 주제를 보여 주는 중이다
         first = [t for t, title in shows if row[0] <= t <= row[1] + LATE and fits(title, row)]
         before = [title for t, title in shows if t < row[0]][-1:]
@@ -51,27 +56,31 @@ def grade(name, shows, verbose):
         good = any(r[0] <= t <= r[1] + LATE and fits(title, r) for r in GOLD[name])
         if not good: wrong.append(title)
         if verbose: print(f"   {'O' if good else 'X'} {t // 60:.0f}:{t % 60:02.0f} {title}")
-    return hit, sum(r[3] for r in GOLD[name]), delays, wrong
+    return hit, sum(r[3] for r in gold), delays, wrong
 
 async def main():
-    mode, folder, verbose = sys.argv[1], Path(sys.argv[2]), "-v" in sys.argv
-    server = subprocess.Popen([m.SERVER_EXE, "-m", m.MODEL, "--port", "8791", "-ngl", "99", "-c", "27648", "--parallel", "6", "--reasoning", "off", "--no-ui"],
+    mode, folder, *part = [x for x in sys.argv[1:] if x != "-v"]; folder, verbose = Path(folder), "-v" in sys.argv
+    spans = {part[0]: (clock(part[1]), clock(part[2]))} if part else dict.fromkeys(GOLD, (0, 1e9)); jobs = []
+    for name, (start, end) in spans.items():
+        at = [t for t, _, _ in record(folder / f"{name}.txt")]; a, z = sum(t < start for t in at), sum(t <= end for t in at); mid = (a + z) // 2
+        jobs += [(name, a, mid), (name, mid, z)]
+    server = None if mode in AGENTS else subprocess.Popen([m.SERVER_EXE, "-m", m.MODEL, "--port", "8791", "-ngl", "99", "-c", "27648", "--parallel", "6", "--reasoning", "off", "--no-ui"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         async with aiohttp.ClientSession() as http:
-            for _ in range(120):
+            for _ in range(120 if server else 0):
                 try:
                     async with http.get("http://127.0.0.1:8791/health") as r:
                         if r.status == 200: break
                 except aiohttp.ClientError: pass
                 await asyncio.sleep(.5)
-        media = Media(); started = time.monotonic(); done = await asyncio.gather(*(run(n, i % 2, mode, i, folder, media) for i, n in enumerate(n for n in GOLD for _ in "앞뒤"))); await media.close()
-    finally: server.terminate()
+        media = Media(); started = time.monotonic(); done = await asyncio.gather(*(run(*job, mode, i, folder, media) for i, job in enumerate(jobs))); await media.close()
+    finally: server and server.terminate()
     hits = musts = shown = 0; delays, wrong, use, secs = [], [], {}, 0
     for (name, long1, early, use1), (_, long2, late, use2) in zip(done[::2], done[1::2]):
         length, shows, usage = long1 + long2, early + late, {k: use1[k] + use2[k] for k in use1}
         if verbose: print(name)
-        h, n, d, w = grade(name, shows, verbose)
+        h, n, d, w = grade(name, shows, verbose, *spans[name])
         hits += h; musts += n; delays += d; wrong += w; shown += len(shows); secs += length
         for k, v in usage.items(): use[k] = use.get(k, 0) + v
     per = lambda v: v / secs * 3600
