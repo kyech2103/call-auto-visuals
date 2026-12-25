@@ -141,7 +141,7 @@ wheels = [
 ]
 
 [[package]]
-name = "discord-auto-visuals"
+name = "call-auto-visuals"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

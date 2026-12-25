@@ -1,6 +1,6 @@
 """소리 캡처 + 발화 단위로 자르기.
 
-- others: 스피커로 나가는 소리(디스코드 상대방 음성)를 WASAPI loopback으로 캡처
+- others: 스피커로 나가는 소리(통화 상대방 음성)를 WASAPI loopback으로 캡처
 - me: 내 마이크
 
 끊는 기준은 RealtimeSTT(무음 0.6초, 최소 0.5초)와 meetily(Silero 0.50/0.35,

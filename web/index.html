@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>디코 자료화면</title>
+<title>통화 자료화면</title>
 <style>
   :root { --bg:#101214; --panel:#1b1e22; --line:#2c3137; --text:#f4f2ee; --dim:#a4a9af; --accent:#ffb84d; }
   * { box-sizing:border-box; margin:0 }
@@ -25,7 +25,7 @@
   .pic i { position:absolute; inset:-24px; background-size:cover; background-position:center; filter:blur(22px) brightness(.45) }
   .pic img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
   #video { position:absolute; inset:0 } #video iframe { width:100%; height:100%; border:0; display:block }
-  /* 설명판: 디스코드가 작게, 흐리게 보여 줘도 읽히도록 칸이 차는 만큼 글자를 키운다 (fitBoard) */
+  /* 설명판: 통화 프로그램이 작게, 흐리게 보여 줘도 읽히도록 칸이 차는 만큼 글자를 키운다 (fitBoard) */
   #board { position:absolute; inset:0; background:var(--panel); display:flex; flex-direction:column; gap:clamp(10px,1.8vh,20px); padding:clamp(16px,2.6vh,30px) clamp(18px,2.2vw,34px); overflow:hidden }
   #board ol, #board table { flex:1; min-height:0 }
   #board ol { list-style:none; padding:0; display:flex; flex-direction:column; justify-content:space-evenly }
@@ -88,7 +88,7 @@
   <h2>설정</h2>
   <div class="row"><label for="ai">판단 AI</label><select id="ai"></select><p id="aiNote"></p><p class="err" id="aiErr"></p><button id="login" hidden>로그인</button></div>
   <h3>소리</h3>
-  <p>막대가 말소리에 맞춰 움직이면 정상입니다. 디스코드 출력 장치를 따로 지정했다면 여기서도 같은 장치를 고르세요.</p>
+  <p>막대가 말소리에 맞춰 움직이면 정상입니다. 통화 프로그램에서 출력 장치를 따로 지정했다면 여기서도 같은 장치를 고르세요.</p>
   <div class="row"><label><input type="checkbox" data-on="others">상대방 음성 (스피커, 헤드셋)</label><select data-dev="others"></select><div class="bar"><b data-bar="others"></b></div><p class="err" data-err="others"></p></div>
   <div class="row"><label><input type="checkbox" data-on="me">내 마이크</label><select data-dev="me"></select><div class="bar"><b data-bar="me"></b></div><p class="err" data-err="me"></p></div>
   <div id="lines" aria-label="알아들은 말"></div>
