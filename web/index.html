@@ -57,6 +57,11 @@
   body:not(.awake) { cursor:none }
   #search { width:190px }
 
+  /* 새 버전 알림: 켠 직후에만 뜨고, 첫 주제가 나오면 사라져서 공유 화면을 가리지 않는다 */
+  #news { position:fixed; left:50%; bottom:70px; transform:translateX(-50%); width:min(640px,92vw); display:flex; gap:16px; align-items:center; padding:16px 18px; background:var(--panel); border:1px solid var(--line); border-radius:12px; word-break:keep-all }
+  #news div { flex:1; min-width:0 } #news b { font-size:18px } #news p { margin-top:4px; color:var(--dim); font-size:15px; line-height:1.5; white-space:pre-line; overflow-wrap:anywhere; max-height:4.6em; overflow:hidden }
+  .go { background:var(--accent); border-color:var(--accent); color:var(--bg); font-weight:700 }
+
   dialog { margin:auto; width:min(620px,92vw); color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:22px }
   dialog::backdrop { background:#000a }
   dialog h2 { font-size:21px; margin-bottom:6px } dialog p { color:var(--dim); font-size:15px; line-height:1.5 }
@@ -74,6 +79,7 @@
   <div id="main"><div id="video" hidden></div><iframe id="map" title="지도" hidden></iframe><div id="board" hidden></div></div><div class="side" id="s1"></div><div class="side" id="s2"></div>
 </main>
 <div id="empty">대화를 듣고 있습니다.<br>이야기가 시작되면 관련 사진과 영상이 여기에 나옵니다.</div>
+<div id="news" role="status" hidden><div><b></b><p></p></div><button class="go" data-update>업데이트</button><button id="later">나중에</button></div>
 <footer>
   <span id="dot" title="소리 감지"></span>
   <nav id="trail" aria-label="지나간 주제"></nav>
@@ -95,6 +101,10 @@
   <h3><label for="words">자주 쓰는 말</label></h3>
   <p>자꾸 잘못 알아듣는 게임이나 가게 이름, 우리끼리 쓰는 줄임말을 한 줄에 하나씩 적으세요.</p>
   <textarea id="words" rows="4" placeholder="증바람 = 롤 증강 칼바람 모드"></textarea><button id="saveWords">저장</button>
+  <h3>업데이트</h3>
+  <p id="version"></p>
+  <button class="go" data-update hidden>업데이트</button>
+  <div class="row"><label><input type="checkbox" id="updateOn">켤 때 새 버전이 있는지 확인</label></div>
   <div id="lines" aria-label="알아들은 말"></div>
   <button onclick="settings.close()">닫기</button>
 </dialog>
@@ -105,7 +115,7 @@ const send = m => ws.readyState === 1 && ws.send(JSON.stringify(m));
 
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws${location.search}`);
-  ws.onmessage = e => { const m = JSON.parse(e.data); ({ card: onCard, status: onStatus, devices: onDevices, line: onLine, wiki: onWiki, ais: onAis, words: onWords })[m.type](m); };
+  ws.onmessage = e => { const m = JSON.parse(e.data); ({ card: onCard, status: onStatus, devices: onDevices, line: onLine, wiki: onWiki, ais: onAis, words: onWords, update: onUpdate })[m.type](m); };
   ws.onclose = () => { $('#dot').className = 'bad'; setTimeout(connect, 1500); };
 }
 
@@ -204,7 +214,7 @@ function onCard({ card: next, history }) {
   const fresh = !card || card.id !== next.id, hadVideo = !fresh && card.videos.length;
   card = next;
   $('#title').textContent = card.title;
-  $('#stage').hidden = false; $('#empty').hidden = true;
+  $('#stage').hidden = false; $('#empty').hidden = true; if (news.state !== 'working') hideNews();
   const said = JSON.stringify([card.id, card.summary]);
   if (said !== described) { described = said; describe(card); }
   if (fresh) { slot = 0; videoIndex = 0; videoBroken = false; chosen = null; $('#map').src = card.prefer === 'map' ? 'https://maps.google.com/maps?output=embed&hl=ko&q=' + encodeURIComponent(card.title) : 'about:blank'; if (playerReady) player.stopVideo(); }
@@ -285,6 +295,26 @@ $('#ai').onchange = e => { if (e.target.value) send({ type: 'ai', name: e.target
 $('#login').onclick = () => send({ type: 'login' });
 const onWords = m => { if (document.activeElement !== $('#words')) $('#words').value = m.text; };
 $('#saveWords').onclick = () => { send({ type: 'words', text: $('#words').value }); $('#saveWords').textContent = '저장했습니다'; setTimeout(() => $('#saveWords').textContent = '저장', 2000); };
+/* 새 버전 알림 */
+let news = {}, newsHidden = false;
+const hideNews = () => { newsHidden = true; $('#news').hidden = true; };
+function onUpdate(m) {
+  news = m;
+  const [title, text] = {
+    found: [`새 버전이 나왔습니다 (${m.tag})`, m.notes.replace(/^#.*$/gm, '').replace(/^[*\-\s]+/gm, '').replace(/[*`]/g, '')],
+    working: ['업데이트를 받는 중입니다', '그대로 써도 됩니다.'],
+    done: [`새 버전을 받았습니다 (${m.tag})`, '이 창을 닫고 start.bat으로 다시 켜면 적용됩니다.'],
+    failed: ['업데이트하지 못했습니다', m.error],
+  }[m.state] || ['', ''];
+  $('#news b').textContent = title; $('#news p').textContent = text;
+  $('#news').hidden = !title || newsHidden || !m.on;
+  $('#version').textContent = `지금 버전은 ${m.version}입니다. ` + (m.state === 'latest' ? '새 버전이 없거나 아직 확인하지 못했습니다.' : title && `${title}. ${m.state === 'found' ? '' : text}`);
+  all('[data-update]').forEach(b => { b.hidden = !['found', 'failed'].includes(m.state); b.textContent = m.state === 'failed' ? '다시 시도' : '업데이트'; });
+  $('#later').textContent = m.state === 'found' ? '나중에' : '닫기'; $('#updateOn').checked = m.on;
+}
+all('[data-update]').forEach(b => b.onclick = () => send({ type: 'update' }));
+$('#later').onclick = hideNews;
+$('#updateOn').onchange = e => send({ type: 'update_on', value: e.target.checked });
 $('#open').onclick = () => $('#settings').showModal();
 $('#namu').onclick = () => card && window.open('https://namu.wiki/w/' + encodeURIComponent(card.wiki || card.title), '_blank', 'noopener');
 $('#swap').onclick = () => { chosen = nextMode(); layout(); };

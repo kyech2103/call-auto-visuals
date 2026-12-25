@@ -85,6 +85,35 @@ wheels = [
 ]
 
 [[package]]
+name = "call-auto-visuals"
+version = "0.2.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "ddgs" },
+    { name = "faster-whisper" },
+    { name = "huggingface-hub" },
+    { name = "lxml" },
+    { name = "numpy" },
+    { name = "soundcard" },
+    { name = "transcribe-cpp" },
+    { name = "yt-dlp" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.5" },
+    { name = "ddgs", specifier = ">=9.16.1" },
+    { name = "faster-whisper", specifier = ">=1.2.1" },
+    { name = "huggingface-hub", specifier = ">=2.8.0" },
+    { name = "lxml", specifier = ">=6" },
+    { name = "numpy" },
+    { name = "soundcard", specifier = ">=0.4.6" },
+    { name = "transcribe-cpp", specifier = ">=0.6.0,<0.7" },
+    { name = "yt-dlp", specifier = ">=2026.12.12" },
+]
+
+[[package]]
 name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -138,35 +167,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ec/c4/165b9b1581813063847349421c014a8ccc346222a58b3233ba168bf257c1/ddgs-9.16.1.tar.gz", hash = "sha256:0cde5682e5801b838915bcb1d12ade8f2e1ec11763b88d0035a1faa0662b517a", size = 38033, upload-time = "2026-10-23T21:16:42.709Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/5f/9388344fe821102459a73d2d49ab5e6769b3bab3f17ecf79fb1f736cf1d6/ddgs-9.16.1-py3-none-any.whl", hash = "sha256:9ac0b3c19d865a9bfbf7bc7cc8090bd43d1e7adfb083a017bbece360a22e21b6", size = 47695, upload-time = "2026-10-23T21:16:41.413Z" },
-]
-
-[[package]]
-name = "call-auto-visuals"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "aiohttp" },
-    { name = "ddgs" },
-    { name = "faster-whisper" },
-    { name = "huggingface-hub" },
-    { name = "lxml" },
-    { name = "numpy" },
-    { name = "soundcard" },
-    { name = "transcribe-cpp" },
-    { name = "yt-dlp" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp", specifier = ">=3.14.5" },
-    { name = "ddgs", specifier = ">=9.16.1" },
-    { name = "faster-whisper", specifier = ">=1.2.1" },
-    { name = "huggingface-hub", specifier = ">=2.8.0" },
-    { name = "lxml", specifier = ">=6" },
-    { name = "numpy" },
-    { name = "soundcard", specifier = ">=0.4.6" },
-    { name = "transcribe-cpp", specifier = ">=0.6.0,<0.7" },
-    { name = "yt-dlp", specifier = ">=2026.12.12" },
 ]
 
 [[package]]

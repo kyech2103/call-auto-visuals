@@ -19,6 +19,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+import update
 from agent import AGENTS, AgentBrain, AgentError
 from audio import Capture, list_devices
 from brain import BOARD_HOW, MY_WORDS, Brain
@@ -153,6 +154,9 @@ class App:
         self.stt = None
         saved = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
         self.saved_ai = saved.get("ai")
+        # 새 버전 알림. state: ""(확인 전, 꺼짐) · latest · found · working · done · failed
+        self.news = {"type": "update", "on": saved.get("update", True), "version": update.VERSION, "state": "", "tag": "", "notes": "", "error": ""}
+        self.news_task = None
         self.captures = {
             s: Capture(s, self._on_speech, saved.get(s, {}).get("device"), saved.get(s, {}).get("enabled", True))
             for s in WHO
@@ -425,7 +429,7 @@ class App:
     def save_settings(self, ai=None):
         self.saved_ai = ai or self.saved_ai
         sound = {s: {"device": c.device_id, "enabled": c.enabled} for s, c in self.captures.items()}
-        SETTINGS.write_text(json.dumps({**sound, "ai": self.saved_ai}), "utf-8")
+        SETTINGS.write_text(json.dumps({**sound, "ai": self.saved_ai, "update": self.news["on"]}), "utf-8")
 
     def status(self):
         return {
@@ -470,6 +474,23 @@ class App:
         except asyncio.TimeoutError:
             return ""
 
+    # ---------- 새 버전 ----------
+    async def look_for_update(self):
+        found = await update.check()
+        self.news.update({"state": "found", **found} if found else {"state": "latest"})
+        await self.send(self.news)
+
+    async def install_update(self):
+        self.news.update(state="working", error="")
+        await self.send(self.news)
+        try:
+            error = await asyncio.to_thread(update.install, self.news["tag"])
+        except Exception:
+            log.exception("업데이트 실패")
+            error = "알 수 없는 문제로 받지 못했습니다. 실행 창의 기록을 확인하세요."
+        self.news.update(state="failed" if error else "done", error=error)
+        await self.send(self.news)
+
     # ---------- 화면에서 오는 조작 ----------
     async def command(self, m):
         kind = m.get("type")
@@ -492,6 +513,14 @@ class App:
             if isinstance(self.brain, Brain):  # 에이전트는 다음에 켤 때부터 쓴다
                 self.brain.learn()
             self.media.learn()
+        elif kind == "update" and self.news["state"] in ("found", "failed"):
+            self.news_task = asyncio.create_task(self.install_update())
+        elif kind == "update_on":
+            self.news["on"] = bool(m["value"])
+            self.save_settings()
+            if self.news["on"] and not self.news["state"]:
+                self.news_task = asyncio.create_task(self.look_for_update())
+            await self.send(self.news)
         elif kind == "login" and self.brain and self.brain.frugal:
             self.brain.open_login()
         elif kind == "history":
@@ -519,6 +548,7 @@ class App:
         await ws.send_json({"type": "devices", **await asyncio.to_thread(list_devices)})
         await ws.send_json({"type": "ais", "choices": self.ai_choices()})
         await ws.send_json({"type": "words", "text": MY_WORDS.read_text("utf-8-sig") if MY_WORDS.exists() else ""})
+        await ws.send_json(self.news)
         await ws.send_json(self.view())
         try:
             async for msg in ws:
@@ -549,6 +579,8 @@ class App:
         if listen:
             for capture in self.captures.values():
                 capture.start()
+        if self.news["on"]:
+            self.news_task = asyncio.create_task(self.look_for_update())
         return [asyncio.create_task(self.think_loop()), asyncio.create_task(self.status_loop())]
 
 
