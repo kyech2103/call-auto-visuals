@@ -197,6 +197,7 @@ llama.cpp나 Gemma가 이미 다른 곳에 있다면 환경 변수 `TALK_VISUALS
 | `app.py` | 전체 연결, 화면을 바꿀지 결정 | aiohttp |
 | `update.py` | 새 버전 확인과 받기 | git |
 | `web/index.html` | 화면 | |
+| `messages/` | 배치 파일이 보여 주는 한글 안내문 | |
 | `words.txt` | 자주 쓰는 은어와 줄임말 | |
 | `install_local_ai.py` | 로컬 AI에 필요한 것 받기 | |
 
@@ -230,6 +231,7 @@ llama.cpp나 Gemma가 이미 다른 곳에 있다면 환경 변수 `TALK_VISUALS
 
 - `test_names.py`: 잘못 들은 이름, 지어낸 숫자, 스쳐 간 말을 거르는 규칙
 - `test_update.py`: 새 버전을 알리고 받는 것과, 고친 파일이 있으면 멈추는 것
+- `test_bat.py`: 배치 파일에 한글이 없는지. 있으면 가끔 설치가 실패함
 - `test_agent.py`: 에이전트의 답 읽기와 토큰 아끼는 규칙
 - `check_agent.py`: 에이전트 방식의 질문 횟수와 토큰 측정 (기본은 로컬 AI가 대역이라 한도를 쓰지 않음)
 - `check_topics.py 1`~`4`: 대본 대화로 주제 판단 채점. 3은 20대 친구들의 대화, 4는 은어를 잘못 받아 적은 글

@@ -1,0 +1,1 @@
+uv가 필요합니다: https://docs.astral.sh/uv/

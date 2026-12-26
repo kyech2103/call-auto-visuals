@@ -4,6 +4,7 @@
 """
 import argparse
 import asyncio
+import ctypes
 import json
 import logging
 import os
@@ -634,6 +635,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-window", action="store_true")
     parser.add_argument("--no-audio", action="store_true")
+    if os.name == "nt":  # start.bat에는 한글을 넣지 않으므로 창 제목은 여기서 단다
+        ctypes.windll.kernel32.SetConsoleTitleW("실행 창 - 닫으면 통화 자료화면이 종료됩니다")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "httpx2", "faster_whisper", "primp", "ddgs"):
         logging.getLogger(noisy).setLevel(logging.ERROR)
